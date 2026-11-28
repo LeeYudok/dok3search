@@ -13,10 +13,13 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderValue, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use dok3_agent::{AcpAdapter, McpServer, build_agent_router_with_mcp, build_mcp_router};
+use dok3_agent::{
+    AcpAdapter, McpServer, PrincipalResolver, build_agent_router_with_auth, build_mcp_router,
+};
 use dok3_api::AuthConfig;
 use dok3_api::auth::AuthRejection;
 use dok3_api::{ApiState, Router, build_router_with_extra};
+use dok3_core::Dok3Error;
 use dok3_domain::Principal;
 use dok3_search::SearchService;
 
@@ -89,9 +92,19 @@ pub fn build_app(
         .map_err(|err| format!("invalid DOK3_MCP_AUTH_TOKENS: {err}"))?;
     let server = Arc::new(anonymous_server(&state.search));
     let mcp = build_mcp_router(Arc::clone(&server))
-        .route_layer(middleware::from_fn_with_state(auth, require_bearer));
+        .route_layer(middleware::from_fn_with_state(auth.clone(), require_bearer));
+    let a2a_resolver: PrincipalResolver = Arc::new(move |headers| {
+        if headers.contains_key(header::AUTHORIZATION) {
+            auth.resolve_principal(headers, &Principal::anonymous_public())
+                .map_err(|err| Dok3Error::InvalidInput(err.0.to_string()))
+        } else {
+            Err(Dok3Error::InvalidInput(
+                "valid MCP Bearer token required".to_string(),
+            ))
+        }
+    });
     let doc_count = state.search.health_ready(&state.mode).document_count;
-    let agent = build_agent_router_with_mcp(server, doc_count, &state.mode, mcp);
+    let agent = build_agent_router_with_auth(server, doc_count, &state.mode, mcp, a2a_resolver);
     Ok(build_router_with_extra(state, static_dir, Some(agent)))
 }
 
@@ -591,5 +604,79 @@ mod tests {
         assert_eq!(lines.len(), 2, "notification must not produce output");
         assert_eq!(lines[0]["result"]["protocolVersion"], "2025-11-25");
         assert_eq!(hit_ids(&lines[1]), vec!["pub-doc".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn a2a_requires_bearer_while_agent_card_is_public() {
+        let app = app_with_static(None);
+
+        let card = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/.well-known/agent.json")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(card.status(), StatusCode::OK);
+
+        let a2a_body = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tasks/send",
+            "params": {
+                "id": "t-1",
+                "message": { "role": "user", "parts": [{ "type": "text", "text": "소유권" }] }
+            }
+        });
+
+        let unauth = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/a2a")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(a2a_body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(unauth.headers().get(header::WWW_AUTHENTICATE).unwrap(), "Bearer");
+
+        let bad = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/a2a")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, "Bearer wrong-key")
+                    .body(Body::from(a2a_body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad.status(), StatusCode::UNAUTHORIZED);
+
+        let ok = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/a2a")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, "Bearer test-key")
+                    .body(Body::from(a2a_body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), StatusCode::OK);
+        let resp = read_json(ok).await;
+        assert_eq!(resp["result"]["status"]["state"], "completed");
     }
 }

@@ -2,7 +2,11 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
-use dok3_agent::{AcpAdapter, AcpRequest, AcpResponse, McpServer, build_agent_router};
+use dok3_agent::{
+    AcpAdapter, AcpRequest, AcpResponse, McpServer, PrincipalResolver, build_agent_router,
+    build_agent_router_with_auth, build_mcp_router,
+};
+use dok3_core::Dok3Error;
 use dok3_domain::{
     AclScope, Document, DocumentSection, Principal, RevisionId, SectionId, SourceId,
 };
@@ -213,4 +217,162 @@ fn acp_adapter_delegates_search_doc_and_section_with_acl() {
         )
         .unwrap();
     assert!(matches!(sec, AcpResponse::Section(_)));
+}
+
+#[tokio::test]
+async fn a2a_with_auth_enforces_bearer_while_discovery_stays_public() {
+    let search = search_service();
+    let mcp_server = Arc::new(McpServer::new(search, Principal::anonymous_public()));
+    let mcp_router = build_mcp_router(Arc::clone(&mcp_server));
+    let resolver: PrincipalResolver = Arc::new(|headers| {
+        match headers.get("authorization").and_then(|v| v.to_str().ok()) {
+            Some("Bearer valid-token") => Ok(Principal::anonymous_public()),
+            Some("Bearer forbidden-token") => Err(Dok3Error::Forbidden("denied".to_string())),
+            _ => Err(Dok3Error::InvalidInput("missing bearer".to_string())),
+        }
+    });
+    let app = build_agent_router_with_auth(mcp_server, 2, "in-memory-fake", mcp_router, resolver);
+
+    let card_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/.well-known/agent.json")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(card_resp.status(), StatusCode::OK);
+
+    let llms_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/llms.txt")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(llms_resp.status(), StatusCode::OK);
+
+    let send_req = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tasks/send",
+        "params": {
+            "id": "task-auth-1",
+            "message": {
+                "role": "user",
+                "parts": [{ "type": "text", "text": "borrow checker" }]
+            }
+        }
+    });
+
+    let unauth = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/a2a")
+                .header("content-type", "application/json")
+                .body(Body::from(send_req.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        unauth
+            .headers()
+            .get("www-authenticate")
+            .and_then(|v| v.to_str().ok()),
+        Some("Bearer")
+    );
+
+    let forbidden = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/a2a")
+                .header("content-type", "application/json")
+                .header("authorization", "Bearer forbidden-token")
+                .body(Body::from(send_req.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+
+    let authed = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/a2a")
+                .header("content-type", "application/json")
+                .header("authorization", "Bearer valid-token")
+                .body(Body::from(send_req.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(authed.status(), StatusCode::OK);
+}
+
+#[test]
+fn a2a_tasks_are_isolated_per_principal_subject() {
+    use dok3_agent::A2aServer;
+    let a2a = A2aServer::new(search_service());
+    let user_a = Principal {
+        subject: "user-a".to_string(),
+        allowed_scopes: vec![AclScope::Public],
+        is_admin: false,
+    };
+    let user_b = Principal {
+        subject: "user-b".to_string(),
+        allowed_scopes: vec![AclScope::Public],
+        is_admin: false,
+    };
+
+    let send_a = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tasks/send",
+        "params": {
+            "id": "task-shared",
+            "message": { "role": "user", "parts": [{ "type": "text", "text": "borrow" }] }
+        }
+    });
+    let resp_a = a2a.handle_json(&send_a.to_string(), &user_a);
+    assert_eq!(resp_a["result"]["status"]["state"], "completed");
+
+    let get_b = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tasks/get",
+        "params": { "id": "task-shared" }
+    });
+    let resp_get_b = a2a.handle_json(&get_b.to_string(), &user_b);
+    assert_eq!(resp_get_b["error"]["code"], -32001);
+
+    let send_b = json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tasks/send",
+        "params": {
+            "id": "task-shared",
+            "message": { "role": "user", "parts": [{ "type": "text", "text": "checker" }] }
+        }
+    });
+    let _ = a2a.handle_json(&send_b.to_string(), &user_b);
+
+    let resp_get_a = a2a.handle_json(&get_b.to_string(), &user_a);
+    assert_eq!(
+        resp_get_a["result"]["artifacts"][0]["parts"][0]["data"]["query"],
+        "borrow"
+    );
 }

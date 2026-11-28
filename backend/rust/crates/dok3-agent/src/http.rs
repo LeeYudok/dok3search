@@ -69,6 +69,7 @@ struct AgentDiscoveryState {
     acp: AcpAdapter,
     doc_count: usize,
     mode: String,
+    resolve_principal: PrincipalResolver,
 }
 
 /// Builds the full agent router mounting `/mcp`, `/.well-known/agent.json`, `/a2a`, `/acp`, and `/llms.txt`.
@@ -84,11 +85,24 @@ pub fn build_agent_router_with_mcp(
     mode: &str,
     mcp: Router,
 ) -> Router {
+    let anon: PrincipalResolver = Arc::new(|_| Ok(Principal::anonymous_public()));
+    build_agent_router_with_auth(server, doc_count, mode, mcp, anon)
+}
+
+/// Mounts the agent discovery and protocol routes with per-request caller authentication for `/a2a`.
+pub fn build_agent_router_with_auth(
+    server: Arc<McpServer>,
+    doc_count: usize,
+    mode: &str,
+    mcp: Router,
+    resolve_principal: PrincipalResolver,
+) -> Router {
     let discovery = AgentDiscoveryState {
         a2a: A2aServer::new(server.search_service()),
         acp: AcpAdapter::new(server.search_service()),
         doc_count,
         mode: mode.to_string(),
+        resolve_principal,
     };
     let a2a_routes = Router::new()
         .route("/.well-known/agent.json", get(handle_agent_card))
@@ -113,9 +127,41 @@ async fn handle_agent_card() -> Response {
     resp
 }
 
-async fn handle_post_a2a(State(state): State<AgentDiscoveryState>, body: Bytes) -> Response {
+async fn handle_post_a2a(
+    State(state): State<AgentDiscoveryState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let principal = match (state.resolve_principal)(&headers) {
+        Ok(p) => p,
+        Err(err @ Dok3Error::Forbidden(_)) => {
+            let err_resp = JsonRpcResponse::err(
+                Value::Null,
+                JSONRPC_INVALID_REQUEST,
+                err.to_string(),
+                Some(json!({ "code": err.code() })),
+            );
+            return json_response(StatusCode::FORBIDDEN, &err_resp, DEFAULT_PROTOCOL_VERSION);
+        }
+        Err(err) => {
+            let err_resp = JsonRpcResponse::err(
+                Value::Null,
+                JSONRPC_INVALID_REQUEST,
+                err.to_string(),
+                Some(json!({ "code": err.code() })),
+            );
+            let mut resp = json_response(
+                StatusCode::UNAUTHORIZED,
+                &err_resp,
+                DEFAULT_PROTOCOL_VERSION,
+            );
+            resp.headers_mut()
+                .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+            return resp;
+        }
+    };
     let raw = std::str::from_utf8(&body).unwrap_or("");
-    let resp_json = state.a2a.handle_json(raw, &Principal::anonymous_public());
+    let resp_json = state.a2a.handle_json(raw, &principal);
     let payload = serde_json::to_vec(&resp_json).unwrap_or_else(|_| b"{}".to_vec());
     let mut resp = Response::new(axum::body::Body::from(payload));
     *resp.status_mut() = StatusCode::OK;
