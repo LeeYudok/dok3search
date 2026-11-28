@@ -1,0 +1,26 @@
+[server]
+addr = ":8090"
+
+[mcp_servers.search]
+url = "http://pod-search:8081/mcp"
+auth = "bearer"
+api_key_env = "SEARCH_MCP_KEY"
+read_only_default = false
+
+[mcp_servers.scm]
+url = "http://pod-scm:17921/mcp"
+auth = "none"
+read_only_default = true
+
+[mcp_servers.pg]
+url = "http://pod-pg:17920/mcp"
+auth = "none"
+read_only_default = true
+
+[clients.poc-client]
+api_key_env = "POC_CLIENT_KEY"
+mcp_servers = ["*"]
+
+[providers.local]
+base_url = "http://127.0.0.1:8090/v1"
+model = "local"

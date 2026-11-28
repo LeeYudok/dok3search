@@ -583,8 +583,25 @@ export async function updateClassification(
   return parseDocumentClassification(json)
 }
 
-export type SourceKind = 'local_dir' | 'sqlite'
+export type SourceKind = 'local_dir' | 'sqlite' | 'postgres' | 'mysql'
 export type SqliteCursorMode = 'integer_pk' | 'updated_at'
+
+export type TombstoneMode = 'deleted_at' | 'boolean_flag'
+
+export type RelationalSourceOptions = {
+  dsnEnv: string
+  connectionLabel: string
+  selectQuery: string
+  idColumn: string
+  titleColumn: string
+  bodyColumn: string
+  summaryColumn?: string
+  cursorMode: SqliteCursorMode
+  cursorColumn: string
+  tombstoneMode?: TombstoneMode
+  tombstoneColumn?: string
+  batchLimit?: number
+}
 
 export type SqliteSourceOptions = {
   selectQuery: string
@@ -603,6 +620,7 @@ export type RegisteredSource = {
   path: string
   kind?: SourceKind
   sqlite?: SqliteSourceOptions
+  relational?: RelationalSourceOptions
   defaultCategory: string
   defaultTag: string
   managedByEnv: boolean
@@ -622,6 +640,7 @@ export type CreateSourceInput = {
   path: string
   kind?: SourceKind
   sqlite?: SqliteSourceOptions
+  relational?: RelationalSourceOptions
   defaultCategory?: string
   defaultTag?: string
 }
@@ -700,16 +719,46 @@ function serializeSqliteOptions(options: SqliteSourceOptions) {
   }
 }
 
+function parseRelationalSourceOptions(raw: unknown): RelationalSourceOptions | undefined {
+  if (raw === undefined || raw === null) return undefined
+  if (!isRecord(raw)) throw new Error('Invalid relational options payload')
+  const mode = expectString(raw, 'cursor_mode')
+  if (mode !== 'integer_pk' && mode !== 'updated_at') {
+    throw new Error("Invalid API field 'relational.cursor_mode'")
+  }
+  const tomb = optionalString(raw, 'tombstone_mode')
+  if (tomb !== undefined && tomb !== 'deleted_at' && tomb !== 'boolean_flag') {
+    throw new Error("Invalid API field 'relational.tombstone_mode'")
+  }
+  return {
+    dsnEnv: expectString(raw, 'dsn_env'),
+    connectionLabel: expectString(raw, 'connection_label'),
+    selectQuery: expectString(raw, 'select_query'),
+    idColumn: expectString(raw, 'id_column'),
+    titleColumn: expectString(raw, 'title_column'),
+    bodyColumn: expectString(raw, 'body_column'),
+    summaryColumn: optionalString(raw, 'summary_column'),
+    cursorMode: mode,
+    cursorColumn: expectString(raw, 'cursor_column'),
+    tombstoneMode: tomb,
+    tombstoneColumn: optionalString(raw, 'tombstone_column'),
+    batchLimit: optionalNumber(raw, 'batch_limit'),
+  }
+}
+
 function parseRegisteredSource(raw: unknown): RegisteredSource {
   if (!isRecord(raw)) throw new Error('Invalid source record payload')
   const kind = optionalString(raw, 'kind') ?? 'local_dir'
-  if (kind !== 'local_dir' && kind !== 'sqlite') throw new Error("Invalid API field 'kind'")
+  if (kind !== 'local_dir' && kind !== 'sqlite' && kind !== 'postgres' && kind !== 'mysql') {
+    throw new Error("Invalid API field 'kind'")
+  }
   return {
     sourceId: expectString(raw, 'source_id'),
     label: expectString(raw, 'label'),
     path: expectString(raw, 'path'),
     kind,
     sqlite: parseSqliteOptions(raw.sqlite),
+    relational: parseRelationalSourceOptions(raw.relational),
     defaultCategory: expectString(raw, 'default_category'),
     defaultTag: expectString(raw, 'default_tag'),
     managedByEnv: expectBoolean(raw, 'managed_by_env'),
@@ -794,6 +843,22 @@ export async function createSource(input: CreateSourceInput): Promise<Registered
         label: input.label,
         path: input.path,
         kind: input.kind,
+        relational: input.relational
+          ? {
+              dsn_env: input.relational.dsnEnv,
+              connection_label: input.relational.connectionLabel,
+              select_query: input.relational.selectQuery,
+              id_column: input.relational.idColumn,
+              title_column: input.relational.titleColumn,
+              body_column: input.relational.bodyColumn,
+              summary_column: input.relational.summaryColumn || undefined,
+              cursor_mode: input.relational.cursorMode,
+              cursor_column: input.relational.cursorColumn,
+              tombstone_mode: input.relational.tombstoneMode || undefined,
+              tombstone_column: input.relational.tombstoneColumn || undefined,
+              batch_limit: input.relational.batchLimit,
+            }
+          : undefined,
         sqlite: input.sqlite ? serializeSqliteOptions(input.sqlite) : undefined,
         default_category: input.defaultCategory || undefined,
         default_tag: input.defaultTag || undefined,

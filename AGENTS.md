@@ -52,7 +52,7 @@
 - `DOK3_STATIC_DIR`: 정적 React 빌드(`frontend/dist`) 경로 (미지정 시 자동 탐색)
 - `DOK3_DESIGN_DIR`: 설계 문서 시드(`frontend/src/samples/design`) 경로 (미지정 시 자동 탐색)
 
-- `DOK3_SOURCE_DIR`: 시작할 때 색인할 기본 문서 폴더(`local-markdown`, `managed_by_env: true`). `dok3-parser::ParserRegistry`로 Markdown(`md`·`markdown`·`mdown`·`mkd`), HTML(`html`·`htm`), 코드(`rs`·`java`·`go`·`sql`·`jsp`·`ts`·`tsx`·`mts`·`cts`·`js`·`jsx`·`mjs`·`cjs`·`py`), 텍스트(`txt`·`log`)를 읽는다(`DEFAULT_DOCUMENT_EXTENSIONS`; `json`·`yaml` 등은 코퍼스 매니페스트 오염 방지를 위해 제외). 코드·텍스트는 열람 화면에서 펜스 코드 블록으로 보인다. 설정하면 IPv4 루프백에서만 열리며, `DOK3_DATA_DIR` 없이 기동할 때는 메모리 검색 스냅샷을 구성한다. `DOK3_DATA_DIR` 와 함께 설정하면 `sources.json` 다중 Source 레지스트리와 영속 저장소(`dok3-storage`)·Blue-Green 세대(`dok3-index-manager`)를 사용한다. 읽을 수 없거나 비어 있거나 UTF-8이 아닌 파일은 경로와 사유를 기록하고 나머지 문서 색인은 계속한다.
+- `DOK3_SOURCE_DIR`: 시작할 때 색인할 기본 문서 폴더(`local-markdown`, `managed_by_env: true`). `dok3-parser::ParserRegistry`로 Markdown(`md`·`markdown`·`mdown`·`mkd`), HTML(`html`·`htm`), PDF(`pdf`)·DOCX(`docx`), 코드(`rs`·`java`·`go`·`sql`·`jsp`·`ts`·`tsx`·`mts`·`cts`·`js`·`jsx`·`mjs`·`cjs`·`py`), 텍스트(`txt`·`log`)를 읽는다(`DEFAULT_DOCUMENT_EXTENSIONS`; `json`·`yaml` 등은 코퍼스 매니페스트 오염 방지를 위해 제외). 코드·텍스트는 열람 화면에서 펜스 코드 블록으로 보인다. 설정하면 IPv4 루프백에서만 열리며, `DOK3_DATA_DIR` 없이 기동할 때는 메모리 검색 스냅샷을 구성한다. `DOK3_DATA_DIR` 와 함께 설정하면 `sources.json` 다중 Source 레지스트리와 영속 저장소(`dok3-storage`)·Blue-Green 세대(`dok3-index-manager`)를 사용한다. 읽을 수 없거나 비어 있거나 UTF-8이 아닌 파일은 경로와 사유를 기록하고 나머지 문서 색인은 계속한다.
 - `DOK3_REFRESH_INTERVAL_SECS`: 영속 모드(`DOK3_SOURCE_DIR` + `DOK3_DATA_DIR`)에서 주기적 증분 색인 워커 실행 간격(초, 선택). 미설정 시 백그라운드 워커는 비활성.
 - `DOK3_ENABLE_ADMIN`: `true` 설정 시 IPv4 루프백 바인드에서 관리자 API(`/api/v1/index/jobs*`, `/api/v1/sources*`, `PATCH /api/v1/documents/{id}/classification`) 및 `/admin` 관리 UI를 활성화한다(기본 `false`, 루프백 `Origin`·`Sec-Fetch-Site`·`Content-Type: application/json` 가드 강제).
 - `DOK3_ALLOW_NON_LOOPBACK_BIND`: `true`/`1` 설정 시 `DOK3_SOURCE_DIR` 모드에서 비-loopback `DOK3_BIND`(예: 컨테이너의 `0.0.0.0`)를 명시적으로 허용한다(기본 `false`, true/false/1/0만 허용). 관리자 API 바인드는 이 플래그와 무관하게 항상 loopback만 허용한다. 인증 프록시 뒤 컨테이너 배포에서만 켠다.
@@ -93,7 +93,7 @@ dok3search를 단일 노드 doksam Kubernetes에 재현 가능하게 배포하�
 - `GET /api/v1/auth/me`: 현재 요청의 인증 주체(`subject`, `allowed_scopes`, `is_admin`) 조회.
 - `GET /api/v1/documents/{id}/original`: ACL 및 SHA-256 무결성 검증 후 `application/octet-stream` 첨부 내려받기.
 - `POST /api/v1/search/analyze`: 활성 분석기 프로파일 토큰·n-gram·정규화 질의어 반환(`/admin/analyzers`).
-- `GET/POST /api/v1/sources`, `DELETE /api/v1/sources/{id}`: 로컬 디렉터리(`local_dir`) 및 SQLite(`sqlite`, `source_cursors.json` 증분 커서 체크포인트) Source 등록·목록 조회·삭제 (`local-markdown` 삭제 금지, Source 삭제 시 디스크 원본·DB 파일 불변, 관리자 가드 적용).
+- `GET/POST /api/v1/sources`, `DELETE /api/v1/sources/{id}`: 로컬 디렉터리(`local_dir`)·SQLite(`sqlite`)·PostgreSQL(`postgres`)·MySQL/MariaDB(`mysql`, `dsn_env` 환경변수 이름만 저장, `source_cursors.json` 증분 커서·tombstone) Source 등록·목록 조회·삭제 (`local-markdown` 삭제 금지, Source 삭제 시 디스크 원본·DB 파일 불변, 관리자 가드 적용).
 - `GET /api/v1/corpora`: 현재 접근 권한(ACL)으로 열람 가능한 코퍼스별 문서 수·툴체인·패키지 버전·라이선스·출처 카탈로그 공개 조회(관리자 권한 불필요).
 - `GET /api/v1/search/recommendations`: 현재 접근 권한(ACL)으로 열람 가능한 코퍼스·카테고리·접두어 기반 추천 검색어 목록 공개 조회(`q`, `category`, `limit`).
 
