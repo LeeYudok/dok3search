@@ -52,9 +52,9 @@ nodes:
 - {id: dok3_storage, type: rust-crate, label: 'SQLite change journal, metadata, active generation state', path: backend/rust/crates/dok3-storage/src/lib.rs}
 - {id: dok3_domain, type: rust-crate, label: 'Core domain types, ACL model, and port traits', path: backend/rust/crates/dok3-domain/src/lib.rs}
 - {id: dok3_core, type: rust-crate, label: 'Shared errors, runtime config, common primitives', path: backend/rust/crates/dok3-core/src/lib.rs}
-- {id: dok3_parser, type: rust-crate, label: 'Markdown, HTML, CodeSymbol (Rust/Java/Go/SQL/JSP/TS/JS/Python), PlainText, ParserRegistry', path: backend/rust/crates/dok3-parser/src/lib.rs}
+- {id: dok3_parser, type: rust-crate, label: 'Markdown, HTML, PDF, DOCX, CodeSymbol (Tree-sitter for Rust/Java/Go; SQL/JSP/TS/JS/Python), PlainText, ParserRegistry', path: backend/rust/crates/dok3-parser/src/lib.rs}
 - {id: dok3_analyzer, type: rust-crate, label: 'Korean (mecab-ko-dic kodic + profiles), English, n-gram, identifier analyzers', path: backend/rust/crates/dok3-analyzer/src/lib.rs}
-- {id: dok3_connectors, type: rust-crate, label: 'File, SQLite (sql_guard + batch_limit), MySQL/MariaDB, PostgreSQL, Oracle relational adapters', path: backend/rust/crates/dok3-connectors/src/lib.rs}
+- {id: dok3_connectors, type: rust-crate, label: 'File, SQLite (sql_guard + batch_limit), MySQL/MariaDB, PostgreSQL, Oracle relational adapters, Git/SVN connectors', path: backend/rust/crates/dok3-connectors/src/lib.rs}
 - {id: dok3_benchmark, type: rust-crate, label: 'Reproducible indexing and search load benchmarks', path: backend/rust/crates/dok3-benchmark/src/lib.rs}
 - {id: manual_doc, type: markdown-doc, label: 'Self-operating manual Knowledge Pack', path: docs/manual/dok3search-manual.md}
 - {id: deploy_dockerfile, type: dockerfile, label: 'Multi-stage linux/amd64 image build (SPA + Rust server + knowledge corpus)', path: Dockerfile}
