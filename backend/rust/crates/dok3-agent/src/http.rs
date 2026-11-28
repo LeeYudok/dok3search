@@ -180,6 +180,19 @@ async fn handle_post_acp(
     if let Err(resp) = validate_loopback_origin(&headers) {
         return *resp;
     }
+    let principal = match (state.resolve_principal)(&headers) {
+        Ok(p) => p,
+        Err(err @ Dok3Error::Forbidden(_)) => {
+            return acp_error_response(StatusCode::FORBIDDEN, err.code(), &err.to_string());
+        }
+        Err(err) => {
+            let mut resp =
+                acp_error_response(StatusCode::UNAUTHORIZED, err.code(), &err.to_string());
+            resp.headers_mut()
+                .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+            return resp;
+        }
+    };
     let Ok(text) = std::str::from_utf8(&body) else {
         return acp_error_response(
             StatusCode::BAD_REQUEST,
@@ -197,7 +210,7 @@ async fn handle_post_acp(
             );
         }
     };
-    match state.acp.handle(&Principal::anonymous_public(), req) {
+    match state.acp.handle(&principal, req) {
         Ok(resp) => {
             let payload = serde_json::to_vec(&resp).unwrap_or_else(|_| b"{}".to_vec());
             let mut out = Response::new(axum::body::Body::from(payload));

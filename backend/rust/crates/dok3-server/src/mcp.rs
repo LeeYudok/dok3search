@@ -667,6 +667,7 @@ mod tests {
         assert_eq!(bad.status(), StatusCode::UNAUTHORIZED);
 
         let ok = app
+            .clone()
             .oneshot(
                 Request::builder()
                     .method(Method::POST)
@@ -681,5 +682,38 @@ mod tests {
         assert_eq!(ok.status(), StatusCode::OK);
         let resp = read_json(ok).await;
         assert_eq!(resp["result"]["status"]["state"], "completed");
+
+        let acp_body = json!({ "action": "search", "query": "소유권", "limit": 5 });
+        let acp_unauth = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/acp")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(acp_body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(acp_unauth.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            acp_unauth.headers().get(header::WWW_AUTHENTICATE).unwrap(),
+            "Bearer"
+        );
+
+        let acp_ok = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/acp")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, "Bearer test-key")
+                    .body(Body::from(acp_body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(acp_ok.status(), StatusCode::OK);
     }
 }

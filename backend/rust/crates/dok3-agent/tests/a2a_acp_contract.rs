@@ -310,6 +310,7 @@ async fn a2a_with_auth_enforces_bearer_while_discovery_stays_public() {
     assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
 
     let authed = app
+        .clone()
         .oneshot(
             Request::builder()
                 .method(Method::POST)
@@ -322,6 +323,57 @@ async fn a2a_with_auth_enforces_bearer_while_discovery_stays_public() {
         .await
         .unwrap();
     assert_eq!(authed.status(), StatusCode::OK);
+
+    let acp_req = json!({ "action": "search", "query": "borrow", "limit": 5 });
+    let acp_unauth = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/acp")
+                .header("content-type", "application/json")
+                .body(Body::from(acp_req.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(acp_unauth.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        acp_unauth
+            .headers()
+            .get("www-authenticate")
+            .and_then(|v| v.to_str().ok()),
+        Some("Bearer")
+    );
+
+    let acp_forbidden = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/acp")
+                .header("content-type", "application/json")
+                .header("authorization", "Bearer forbidden-token")
+                .body(Body::from(acp_req.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(acp_forbidden.status(), StatusCode::FORBIDDEN);
+
+    let acp_authed = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/acp")
+                .header("content-type", "application/json")
+                .header("authorization", "Bearer valid-token")
+                .body(Body::from(acp_req.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(acp_authed.status(), StatusCode::OK);
 }
 
 #[test]
