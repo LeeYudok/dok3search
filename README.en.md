@@ -4,6 +4,10 @@
 
 dok3search is an offline document and source code search platform. Its Rust server uses Tantivy for local and persistent indexes and can serve the React web interface from the same process.
 
+[Live demo · www.doksam.com](https://www.doksam.com/)
+
+[![dok3search search home](docs/images/dok3search-live.png)](https://www.doksam.com/)
+
 ## Quick start
 
 Run these commands from the repository root with Node.js, npm, and the Rust toolchain installed.

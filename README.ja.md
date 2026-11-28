@@ -4,6 +4,10 @@
 
 dok3search は、閉域網で文書とソースコードを検索するためのプラットフォームです。Rust サーバーが Tantivy でローカル索引と永続索引を管理し、同じプロセスで React の Web UI を配信します。
 
+[公開デモ · www.doksam.com](https://www.doksam.com/)
+
+[![dok3search の検索ホーム](docs/images/dok3search-live.png)](https://www.doksam.com/)
+
 ## クイックスタート
 
 Node.js、npm、Rust ツールチェーンをインストールし、リポジトリのルートで以下を実行します。
