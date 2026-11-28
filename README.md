@@ -6,6 +6,10 @@ dok3search는 폐쇄망에서 문서와 소스 코드를 찾는 검색 플랫폼
 
 Offline document and source code search for air-gapped environments, powered by Rust and Tantivy.
 
+[실제 사이트 · www.doksam.com](https://www.doksam.com/)
+
+[![dok3search 검색 홈](docs/images/dok3search-live.png)](https://www.doksam.com/)
+
 ## 빠른 시작
 
 Node.js, npm과 Rust 툴체인을 설치한 뒤 저장소 루트에서 실행합니다.

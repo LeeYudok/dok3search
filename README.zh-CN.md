@@ -4,6 +4,10 @@
 
 dok3search 是面向隔离网络的文档和源代码搜索平台。Rust 服务使用 Tantivy 管理本地索引和持久化索引，并在同一进程中提供 React 网页界面。
 
+[在线演示 · www.doksam.com](https://www.doksam.com/)
+
+[![dok3search 搜索首页](docs/images/dok3search-live.png)](https://www.doksam.com/)
+
 ## 快速开始
 
 安装 Node.js、npm 和 Rust 工具链后，在仓库根目录运行以下命令。
