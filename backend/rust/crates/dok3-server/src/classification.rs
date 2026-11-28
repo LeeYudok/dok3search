@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use dok3_core::Dok3Error;
 use dok3_domain::{
@@ -14,6 +15,7 @@ use dok3_domain::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::llm_classifier::OfflineLlmClassifier;
 use crate::persistence::{atomic_write_bytes, now_ms};
 
 const MAX_RULE_SUMMARY_CHARS: usize = 200;
@@ -75,6 +77,9 @@ fn classify_category(
     body_lower: &str,
     default_category: &str,
 ) -> String {
+    if has_code_extension(path_lower) {
+        return "code".to_string();
+    }
     if contains_any(
         path_lower,
         &["policy/", "policies/", "security/", "compliance/"],
@@ -123,12 +128,21 @@ fn classify_category(
     }
 }
 
-const CODE_FILE_EXTENSIONS: [(&str, &str); 5] = [
+const CODE_FILE_EXTENSIONS: &[(&str, &str)] = &[
     (".rs", "rust"),
     (".java", "java"),
     (".go", "go"),
     (".sql", "sql"),
     (".jsp", "jsp"),
+    (".ts", "typescript"),
+    (".tsx", "typescript"),
+    (".mts", "typescript"),
+    (".cts", "typescript"),
+    (".js", "javascript"),
+    (".jsx", "javascript"),
+    (".mjs", "javascript"),
+    (".cjs", "javascript"),
+    (".py", "python"),
 ];
 
 fn has_code_extension(path_lower: &str) -> bool {
@@ -143,7 +157,16 @@ fn has_error_or_code_markers(body_raw: &str, body_lower: &str) -> bool {
     }
     contains_any(
         body_lower,
-        &["pub fn ", "pub struct ", "impl ", "async fn ", "select "],
+        &[
+            "pub fn ",
+            "pub struct ",
+            "impl ",
+            "async fn ",
+            "select ",
+            "export function ",
+            "export class ",
+            "export interface ",
+        ],
     )
 }
 
@@ -237,6 +260,8 @@ fn extract_tags(
         ("postgres", "postgres"),
         ("mcp", "mcp"),
         ("react", "react"),
+        ("spring", "spring"),
+        ("nextjs", "nextjs"),
         ("보안", "보안"),
         ("색인", "색인"),
         ("세대", "세대전환"),
@@ -244,14 +269,31 @@ fn extract_tags(
         ("매뉴얼", "매뉴얼"),
     ];
     for (needle, label) in domain_tags {
-        if combined.contains(needle) {
+        let matched = if needle.is_ascii() {
+            combined
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|w| w == needle)
+        } else {
+            combined.contains(needle)
+        };
+        if matched {
             push_unique(label);
         }
     }
-    for (ext, label) in CODE_FILE_EXTENSIONS {
+    for &(ext, label) in CODE_FILE_EXTENSIONS {
         if path_lower.ends_with(ext) {
             push_unique(label);
         }
+    }
+    if path_lower.ends_with(".tsx") || path_lower.ends_with(".jsx") {
+        push_unique("react");
+    }
+    if path_lower.contains("/app/")
+        && (path_lower.ends_with("/page.tsx")
+            || path_lower.ends_with("/layout.tsx")
+            || path_lower.ends_with("/route.ts"))
+    {
+        push_unique("nextjs");
     }
     if path_lower.ends_with(".html") || path_lower.ends_with(".htm") {
         push_unique("html");
@@ -335,6 +377,37 @@ fn is_stopword(token: &str) -> bool {
             | "have"
             | "not"
             | "use"
+            | "const"
+            | "let"
+            | "var"
+            | "function"
+            | "class"
+            | "interface"
+            | "type"
+            | "enum"
+            | "export"
+            | "import"
+            | "default"
+            | "async"
+            | "await"
+            | "return"
+            | "public"
+            | "private"
+            | "protected"
+            | "static"
+            | "fn"
+            | "pub"
+            | "struct"
+            | "trait"
+            | "impl"
+            | "mod"
+            | "func"
+            | "def"
+            | "method"
+            | "string"
+            | "number"
+            | "boolean"
+            | "void"
             | "있는"
             | "하는"
             | "합니다"
@@ -377,6 +450,7 @@ pub(crate) struct ClassificationStore {
     audit_path: PathBuf,
     records: BTreeMap<String, DocumentClassification>,
     pending_index_sync: BTreeSet<String>,
+    llm: Option<Arc<OfflineLlmClassifier>>,
 }
 
 impl ClassificationStore {
@@ -394,7 +468,13 @@ impl ClassificationStore {
             audit_path,
             records: disk.records,
             pending_index_sync: disk.pending_index_sync,
+            llm: None,
         })
+    }
+
+    pub(crate) fn with_llm_classifier(mut self, llm: Option<Arc<OfflineLlmClassifier>>) -> Self {
+        self.llm = llm;
+        self
     }
 
     pub(crate) fn is_manual_locked(&self, id: &DocumentId) -> bool {
@@ -466,6 +546,33 @@ impl ClassificationStore {
                 self.save_record(updated, "system", "sync_preserve_manual")?;
             }
             return Ok(());
+        }
+
+        if let Some(llm) = self.llm.as_ref() {
+            if let Some(existing) = self.records.get(doc.id.as_str()).cloned()
+                && !existing.manual_locked
+                && existing.source == ClassificationSource::Agent
+                && existing.content_hash == content_hash
+            {
+                apply_classification_to_doc(doc, &existing);
+                return Ok(());
+            }
+            if let Ok(agent_out) = llm.classify(doc) {
+                let next = DocumentClassification {
+                    document_id: doc.id.clone(),
+                    summary: agent_out.summary,
+                    category: agent_out.category,
+                    tags: agent_out.tags,
+                    keywords: agent_out.keywords,
+                    source: ClassificationSource::Agent,
+                    manual_locked: false,
+                    updated_at_ms: now_ms(),
+                    content_hash: content_hash.to_string(),
+                };
+                self.save_record(next.clone(), "system", "agent_classify")?;
+                apply_classification_to_doc(doc, &next);
+                return Ok(());
+            }
         }
 
         let rule = RuleClassifier::classify_with_defaults(doc, default_category, default_tag);

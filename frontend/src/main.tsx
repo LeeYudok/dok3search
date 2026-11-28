@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { DotsThreeVerticalIcon as More, FileTextIcon as FileText, MagnifyingGlassIcon as Search, XIcon as X } from '@phosphor-icons/react'
 import { createRoot } from 'react-dom/client'
-import { type DataSourceMode, fetchSearch, searchLocalDocuments, type SearchViewResult } from './api'
-import { categories, categoryLabels, documents, isReferenceTopic, isReferenceTopicFilter, searchUrl, topics } from './documents'
+import { type DataSourceMode, fetchRecommendations, fetchSearch, isSourceCodePath, type RecommendedTermItem, type SearchViewResult } from './api'
+import { categories, categoryLabels, isReferenceTopic, isReferenceTopicFilter, loadLocalSamples, searchUrl, topics } from './documents'
+import { highlightText } from './highlight'
 import { referenceIdPrefix, type ReferenceCorpus } from './reference-corpus'
 import './style.css'
 
@@ -55,12 +56,16 @@ function mergeSearchHits(...groups: ReadonlyArray<SearchViewResult['hits']>): Se
   return [...merged.values()]
 }
 
-async function fetchSearchPage(
+export async function fetchSearchPage(
   query: string, category: string, topic: string, page: number, signal: AbortSignal,
 ): Promise<{ result: SearchViewResult; mode: DataSourceMode }> {
-  const references = loadReferenceCorpora()
+  let refPromise: Promise<ReferenceCorpus[]> | undefined
+  const getReferences = () => (refPromise ??= loadReferenceCorpora())
   async function searchAllLocal(): Promise<{ result: SearchViewResult; mode: DataSourceMode }> {
-    const corpora = await references.catch(() => [])
+    const [{ documents, searchLocalDocuments }, corpora] = await Promise.all([
+      loadLocalSamples(),
+      getReferences().catch(() => []),
+    ])
     const allDocuments = [...new Map(documents.concat(corpora.flatMap(({ documents }) => documents)).map((doc) => [doc.id, doc])).values()]
     const allLocal = searchLocalDocuments(query, '', 1, pageSize, allDocuments)
     const local = searchLocalDocuments(query, '', page, pageSize, allDocuments)
@@ -74,15 +79,15 @@ async function fetchSearchPage(
     }
   }
   async function searchGuideMerged(topicFilter = ''): Promise<{ result: SearchViewResult; mode: DataSourceMode }> {
-    const corpora = await references
-    const allDocuments = [...new Map(documents.concat(corpora.flatMap(({ documents }) => documents)).map((doc) => [doc.id, doc])).values()]
-    const allLocal = searchLocalDocuments(query, '', 1, pageSize, allDocuments)
-    const guideDocuments = allDocuments.filter((doc) => doc.category === 'guide')
-    const localGuideAll = searchLocalDocuments(query, 'guide', 1, Math.max(1, guideDocuments.length), guideDocuments)
-    const localGuide = topicFilter
-      ? searchLocalDocuments(query, 'guide', 1, Math.max(1, guideDocuments.length), guideDocuments, topicFilter)
-      : localGuideAll
-    const localFallback = () => {
+    const localFallback = async () => {
+      const [{ documents, searchLocalDocuments }, corpora] = await Promise.all([
+        loadLocalSamples(),
+        getReferences(),
+      ])
+      const allDocuments = [...new Map(documents.concat(corpora.flatMap(({ documents }) => documents)).map((doc) => [doc.id, doc])).values()]
+      const allLocal = searchLocalDocuments(query, '', 1, pageSize, allDocuments)
+      const guideDocuments = allDocuments.filter((doc) => doc.category === 'guide')
+      const localGuideAll = searchLocalDocuments(query, 'guide', 1, Math.max(1, guideDocuments.length), guideDocuments)
       const localPage = searchLocalDocuments(
         query, 'guide', page, pageSize, guideDocuments, topicFilter,
       )
@@ -97,52 +102,33 @@ async function fetchSearchPage(
       }
     }
 
-    let apiFirst: SearchViewResult | undefined
-    const serverHits: SearchViewResult['hits'] = []
+    let apiResult: SearchViewResult | undefined
     try {
-      const first = await fetchSearch({ query, category: 'guide', page: 1, limit: 100 }, signal)
-      if (first.mode !== 'api') return localFallback()
-      apiFirst = first.result
-      serverHits.push(...first.result.hits)
-      for (let serverPage = 2; serverPage <= first.result.totalPages; serverPage++) {
-        const next = await fetchSearch({ query, category: 'guide', page: serverPage, limit: 100 }, signal)
-        if (next.mode !== 'api') return localFallback()
-        serverHits.push(...next.result.hits)
-      }
+      const response = await fetchSearch(
+        { query, category: 'guide', topic: topicFilter || undefined, page, limit: pageSize },
+        signal,
+      )
+      if (response.mode !== 'api') return localFallback()
+      apiResult = response.result
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') throw error
       return localFallback()
     }
 
-    const allGuideHits = mergeSearchHits(serverHits, localGuideAll.hits)
-    const visibleHits = topicFilter ? allGuideHits.filter((hit) => hit.topic === topicFilter) : allGuideHits
-    const pageCount = Math.ceil(visibleHits.length / pageSize)
-    const currentPage = pageCount > 0 ? Math.max(1, Math.min(page, pageCount)) : 1
-    const apiCounts = new Map(apiFirst.categoryCounts.map(({ id, count }) => [id, count]))
-    const localCounts = new Map(allLocal.categoryCounts.map(({ id, count }) => [id, count]))
-    const categoryCounts = categories.map((item) => ({
-      ...item,
-      count: item.id === 'guide'
-        ? allGuideHits.length
-        : Math.max(apiCounts.get(item.id) ?? 0, localCounts.get(item.id) ?? 0),
-    }))
+    const categoryCounts = apiResult.categoryCounts.filter(({ id }) => categories.some((item) => item.id === id))
+    const topicCounts = apiResult.topicCounts.length > 0
+      ? apiResult.topicCounts
+      : topics.map((item) => ({
+          ...item,
+          count: apiResult.hits.filter((hit) => (hit.topic ?? inferGuideTopic(hit)) === item.id).length,
+        }))
 
     return {
       result: {
-        query,
-        page: currentPage,
-        limit: pageSize,
-        totalHits: visibleHits.length,
-        totalPages: pageCount,
-        totalUnfilteredHits: categoryCounts.reduce((total, item) => total + item.count, 0),
+        ...apiResult,
         categoryCounts,
-        topicCounts: topics.map((item) => ({
-          ...item,
-          count: allGuideHits.filter((hit) => hit.topic === item.id).length,
-        })),
-        relatedSearches: localGuide.relatedSearches,
-        hits: visibleHits.slice((currentPage - 1) * pageSize, currentPage * pageSize),
-        snapshot: apiFirst.snapshot,
+        topicCounts,
+        hits: mergeSearchHits(apiResult.hits),
       },
       mode: 'api',
     }
@@ -155,7 +141,7 @@ async function fetchSearchPage(
     return searchGuideMerged()
   }
 
-  if (category && documents.some((doc) => doc.category === category)) {
+  if (category && categories.some((item) => item.id === category)) {
     let search: Awaited<ReturnType<typeof fetchSearch>> | undefined
     try {
       search = await fetchSearch({ query, category, page, limit: pageSize }, signal)
@@ -164,18 +150,20 @@ async function fetchSearchPage(
     }
     if (search?.mode === 'api') {
       const categoryCounts = search.result.categoryCounts.filter(({ id }) => categories.some((item) => item.id === id))
-      const local = searchLocalDocuments(query, '', 1, pageSize, documents)
       return {
         result: {
           ...search.result,
           categoryCounts,
-          topicCounts: local.topicCounts,
+          topicCounts: [],
         },
         mode: 'api',
       }
     }
 
-    const corpora = await references.catch(() => [])
+    const [{ documents, searchLocalDocuments }, corpora] = await Promise.all([
+      loadLocalSamples(),
+      getReferences().catch(() => []),
+    ])
     const fallbackDocs = category === 'code'
       ? [...new Map(documents.concat(corpora.flatMap(({ documents }) => documents)).map((doc) => [doc.id, doc])).values()]
       : documents
@@ -192,48 +180,183 @@ async function fetchSearchPage(
   }
 
   let search: Awaited<ReturnType<typeof fetchSearch>>
-  let corpora: ReferenceCorpus[]
   try {
-    [search, corpora] = await Promise.all([
-      fetchSearch({ query, category, page, limit: pageSize }, signal),
-      references.catch(() => []),
-    ])
+    search = await fetchSearch({ query, category, page, limit: pageSize }, signal)
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') throw error
     return searchAllLocal()
   }
   if (search.mode !== 'api') return searchAllLocal()
-  const referenceDocuments = documents.filter((doc) => doc.topic).concat(corpora.flatMap(({ documents }) => documents))
   const categoryCounts = search.result.categoryCounts.filter(({ id }) => categories.some((item) => item.id === id))
-  const local = searchLocalDocuments(query, '', 1, pageSize, referenceDocuments)
   return {
     mode: search.mode,
     result: {
       ...search.result,
       categoryCounts,
-      topicCounts: local.topicCounts,
+      topicCounts: [],
     },
   }
 }
 
-function SearchForm({ query = '', category = '', topic = '' }: { query?: string; category?: string; topic?: string }) {
+export function SearchForm({ query = '', category = '', topic = '' }: { query?: string; category?: string; topic?: string }) {
+  const [inputValue, setInputValue] = useState(query)
+  const [focused, setFocused] = useState(false)
+  const [activeIndex, setActiveIndex] = useState(-1)
+  const inputRef = useRef<HTMLInputElement>(null)
+  const [suggestions, setSuggestions] = useState<RecommendedTermItem[]>([])
+
+  useEffect(() => {
+    setInputValue(query)
+  }, [query])
+
+  useEffect(() => {
+    if (!focused) return
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => {
+      void fetchRecommendations({ query: inputValue, category, limit: 6 }, controller.signal).then(
+        (items) => {
+          if (!controller.signal.aborted) {
+            setSuggestions(items)
+            setActiveIndex(-1)
+          }
+        },
+        () => {},
+      )
+    }, 120)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [focused, inputValue, category])
+
+  const showDropdown = focused && suggestions.length > 0
+
   return (
-    <form role="search" action="/search">
-      <Search size={22} aria-hidden="true" />
-      <input type="search" name="q" aria-label="문서 검색어" placeholder="제목, 키워드 또는 코드 검색" defaultValue={query} />
-      {category && <input type="hidden" name="category" value={category} />}
-      {category === 'guide' && topic && <input type="hidden" name="topic" value={topic} />}
-      <button type="submit">검색</button>
-    </form>
+    <div
+      className="search-box"
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) {
+          setFocused(false)
+          setActiveIndex(-1)
+        }
+      }}
+    >
+      <form role="search" action="/search" className={showDropdown ? 'search-form is-open' : 'search-form'}>
+        <Search size={19} className="search-icon" aria-hidden="true" />
+        <input
+          ref={inputRef}
+          type="search"
+          name="q"
+          aria-label="문서 검색어"
+          aria-autocomplete="list"
+          aria-expanded={showDropdown}
+          aria-controls={showDropdown ? 'search-suggestions' : undefined}
+          placeholder="제목, 키워드, 심볼 또는 path:hwpx ext:ts 검색"
+          value={inputValue}
+          onChange={(event) => setInputValue(event.target.value)}
+          onFocus={() => setFocused(true)}
+          onKeyDown={(event) => {
+            if (!showDropdown) return
+            if (event.key === 'ArrowDown') {
+              event.preventDefault()
+              setActiveIndex((prev) => (prev + 1) % suggestions.length)
+            } else if (event.key === 'ArrowUp') {
+              event.preventDefault()
+              setActiveIndex((prev) => (prev <= 0 ? suggestions.length - 1 : prev - 1))
+            } else if (event.key === 'Enter' && activeIndex >= 0 && suggestions[activeIndex]) {
+              event.preventDefault()
+              window.location.assign(searchUrl(suggestions[activeIndex].term, category, 1, topic))
+            } else if (event.key === 'Escape') {
+              setFocused(false)
+              setActiveIndex(-1)
+            }
+          }}
+        />
+        {inputValue.length > 0 && (
+          <button
+            type="button"
+            className="search-clear"
+            aria-label="검색어 지우기"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => {
+              setInputValue('')
+              setActiveIndex(-1)
+              inputRef.current?.focus()
+            }}
+          >
+            <X size={15} aria-hidden="true" />
+          </button>
+        )}
+        {category && <input type="hidden" name="category" value={category} />}
+        {category === 'guide' && topic && <input type="hidden" name="topic" value={topic} />}
+        <button type="submit">검색</button>
+      </form>
+      {showDropdown && (
+        <ul id="search-suggestions" role="listbox" className="search-suggestions" aria-label="추천 검색어">
+          {suggestions.map((item, index) => (
+            <li key={item.term} role="option" aria-selected={index === activeIndex}>
+              <a
+                href={searchUrl(item.term, category, 1, topic)}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => setFocused(false)}
+              >
+                <Search size={15} aria-hidden="true" />
+                <span className="suggestion-term">{highlightText(item.term, inputValue)}</span>
+                {item.documentCount > 0 && <span className="suggestion-count">{item.documentCount}건</span>}
+              </a>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   )
 }
 
-function HomePage() {
+export function RecommendedChips({
+  category = '',
+  topic = '',
+  label = '추천 검색어',
+}: {
+  category?: string
+  topic?: string
+  label?: string
+}) {
+  const [items, setItems] = useState<RecommendedTermItem[]>([])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void fetchRecommendations({ query: '', category, limit: 8 }, controller.signal).then(
+      (list) => {
+        if (!controller.signal.aborted) setItems(list)
+      },
+      () => {},
+    )
+    return () => controller.abort()
+  }, [category])
+
+  if (items.length === 0) return null
+
+  return (
+    <section className="recommended-chips" aria-label={label}>
+      <span className="recommended-label">{label}</span>
+      <div className="recommended-list">
+        {items.map((item) => (
+          <a key={item.term} href={searchUrl(item.term, category || item.category || '', 1, topic)}>
+            {item.term}
+          </a>
+        ))}
+      </div>
+    </section>
+  )
+}
+
+export function HomePage() {
   return (
     <div className="home-wrap">
       <main id="content" className="shell home">
         <h1 className="brand home-brand"><img className="logo" src="/favicon.svg" alt="" />dok3search</h1>
         <SearchForm />
+        <RecommendedChips label="추천 검색어" />
         <nav className="category-filters" aria-label="문서 카테고리">
           <a href="/search">전체</a>
           {categories.map((item) => <a key={item.id} href={searchUrl('', item.id)}>{item.label}</a>)}
@@ -247,7 +370,7 @@ function HomePage() {
   )
 }
 
-function SearchPage() {
+export function SearchPage() {
   const params = new URLSearchParams(window.location.search)
   const query = params.get('q')?.trim() ?? ''
   const rawCategory = params.get('category') ?? ''
@@ -286,11 +409,12 @@ function SearchPage() {
 
   const browseDesign = category === 'design' && !query
 
-  function documentUrl(id: string, page: number) {
+  function documentUrl(hit: SearchViewResult['hits'][number], page: number) {
     // Search hits carry ids like `local-markdown:samples/.../rust-version.md`;
     // the raw `:` and `/` must be escaped or the URL gains extra path segments
     // and the single-segment /docs/:id route never matches.
-    return searchUrl(query, category, page, topic).replace('/search', '/docs/' + encodeURIComponent(id))
+    const base = searchUrl(query, category, page, topic).replace('/search', '/docs/' + encodeURIComponent(hit.documentId))
+    return hit.matchedSectionId ? base + '#' + encodeURIComponent(hit.matchedSectionId) : base
   }
 
   async function copyTitle(title: string) {
@@ -352,6 +476,7 @@ function SearchPage() {
                 {query && <a className="text-button" href={searchUrl('', category, 1, topic)}>초기화 <X size={14} /></a>}
               </div>
             ) : <h2 id="documents-heading" className="visually-hidden">검색 결과</h2>}
+            {!query && <RecommendedChips category={category} topic={topic} label="추천 검색어" />}
 
             {searchState.status === 'loading' && (
               <p className="empty" role="status">문서를 불러오는 중입니다.</p>
@@ -368,15 +493,21 @@ function SearchPage() {
                 </span>
                 {readyData.hits.length > 0 ? <ul className="document-list">{readyData.hits.map((hit) => (
                   <li className="result-row" key={hit.documentId}>
-                    <a className="document" href={documentUrl(hit.documentId, page)}>
+                    <a className="document" href={documentUrl(hit, page)}>
                       <span className="file-icon"><FileText size={18} aria-hidden="true" /></span>
                       <span className="doc-copy">
                         <small>
                           {hit.topic ? `${topics.find((item) => item.id === hit.topic)?.label} · ${hit.source} · ${hit.tag}` : categoryLabels.get(hit.category as typeof categories[number]['id']) ?? hit.source}
                           {hit.hasPairedFormats && ' · Markdown · YAML'}
+                          {hit.matchedSectionHeading && (
+                            <span className="hit-symbol">
+                              {highlightText(hit.matchedSectionHeading, query, hit.topic ?? hit.category)}
+                              {hit.matchedLineStart ? ` · L${hit.matchedLineStart}` : ''}
+                            </span>
+                          )}
                         </small>
-                        <strong>{hit.title}</strong>
-                        <span className="snippet">{hit.snippet}</span>
+                        <strong>{highlightText(hit.title, query, hit.topic ?? hit.category)}</strong>
+                        <span className={isSourceCodePath(hit.samplePath) ? 'snippet snippet-code' : 'snippet'}>{highlightText(hit.snippet, query, hit.topic ?? hit.category)}</span>
                       </span>
                     </a>
                     {hit.date && <time dateTime={hit.date}>{hit.date}</time>}
@@ -402,15 +533,20 @@ function SearchPage() {
                       ><More size={20} weight="bold" aria-hidden="true" /></button>
                       {openMenu === hit.documentId && (
                         <div className="document-options" onPointerDown={(event) => event.preventDefault()}>
-                          <a href={documentUrl(hit.documentId, page)}>문서 열기</a>
+                          <a href={documentUrl(hit, page)}>문서 열기</a>
                           <button type="button" onClick={() => void copyTitle(hit.title)}>제목 복사</button>
                         </div>
                       )}
                     </div>
                   </li>
-                ))}</ul> : <p className="empty">{!category && hasReferenceMatches
-                  ? '일치하는 Rust·Go 자료는 개발 가이드의 세부 분류에서 열 수 있습니다.'
-                  : '검색 조건에 맞는 문서가 없습니다.'}</p>}
+                ))}</ul> : (
+                  <>
+                    <p className="empty">{!category && hasReferenceMatches
+                      ? '일치하는 Rust·Go 자료는 개발 가이드의 세부 분류에서 열 수 있습니다.'
+                      : '검색 조건에 맞는 문서가 없습니다.'}</p>
+                    {query && <RecommendedChips category={category} topic={topic} label="추천 검색어" />}
+                  </>
+                )}
                 {readyData.relatedSearches.length > 0 && (
                   <section className="related" aria-labelledby="related-heading">
                     <h3 id="related-heading">관련 검색어</h3>
@@ -472,10 +608,7 @@ if (detail) {
     detailId = detail[1]
   }
   const legacyId = legacyIds[detailId]
-  const canonicalDesignId = detailId.startsWith('design-')
-    ? documents.find((doc) => doc.category === 'design' && doc.id.toLowerCase() === detailId!.toLowerCase())?.id
-    : undefined
-  detailId = legacyId ?? canonicalDesignId ?? detailId
+  detailId = legacyId ?? detailId
 }
 
 const rootElement = document.getElementById('root')
@@ -492,8 +625,15 @@ if (rootElement) {
       () => root.render(<main className="shell reader"><p role="alert">관리 화면을 불러올 수 없습니다.</p></main>),
     )
   } else if (detailId) {
-    void Promise.all([import('./document-reader'), loadReferenceCorpora(detailId)]).then(
-      ([{ DocumentPage }, corpora]) => root.render(<DocumentPage id={detailId} corpora={corpora} />),
+    const resolvedIdPromise = detailId.startsWith('design-')
+      ? loadLocalSamples().then(
+          ({ documents }) =>
+            documents.find((doc) => doc.category === 'design' && doc.id.toLowerCase() === detailId!.toLowerCase())?.id ?? detailId!,
+          () => detailId!,
+        )
+      : Promise.resolve(detailId)
+    void Promise.all([import('./document-reader'), loadReferenceCorpora(detailId), resolvedIdPromise]).then(
+      ([{ DocumentPage }, corpora, resolvedId]) => root.render(<DocumentPage id={resolvedId} corpora={corpora} />),
       () => root.render(<main className="shell reader"><p role="alert">문서를 불러올 수 없습니다.</p></main>),
     )
   } else {

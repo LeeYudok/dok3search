@@ -82,6 +82,8 @@ export function AdminPage({ initialTab = 'sources' }: { initialTab?: AdminTab })
   const [sqSummary, setSqSummary] = useState('')
   const [sqCursorMode, setSqCursorMode] = useState<SqliteCursorMode>('integer_pk')
   const [sqCursorColumn, setSqCursorColumn] = useState('id')
+  const [tombstoneMode, setTombstoneMode] = useState<TombstoneMode | ''>('')
+  const isRelational = newKind === 'postgres' || newKind === 'mysql'
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
   const [analyzeInput, setAnalyzeInput] = useState('설계검토및보완결과 getAccountList ORA-00904')
   const [analyzeSplit, setAnalyzeSplit] = useState(true)
@@ -135,29 +137,37 @@ export function AdminPage({ initialTab = 'sources' }: { initialTab?: AdminTab })
     }
   }
 
-  async function handleCreateSource(event: FormEvent) {
+  async function handleCreateSource(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setBusy(true)
     setActionError(null)
     setActionNotice(null)
+    const form = new FormData(event.currentTarget)
+    const columns = {
+      selectQuery: sqSelect,
+      idColumn: sqId,
+      titleColumn: sqTitle,
+      bodyColumn: sqBody,
+      summaryColumn: sqSummary.trim() || undefined,
+      cursorMode: sqCursorMode,
+      cursorColumn: sqCursorColumn,
+    }
     try {
       const created = await createSource({
         sourceId: newSourceId,
         label: newLabel,
-        path: newPath,
+        path: isRelational ? '' : newPath,
         kind: newKind,
-        sqlite:
-          newKind === 'sqlite'
-            ? {
-                selectQuery: sqSelect,
-                idColumn: sqId,
-                titleColumn: sqTitle,
-                bodyColumn: sqBody,
-                summaryColumn: sqSummary.trim() || undefined,
-                cursorMode: sqCursorMode,
-                cursorColumn: sqCursorColumn,
-              }
+        sqlite: newKind === 'sqlite' ? columns : undefined,
+        relational: isRelational ? {
+          ...columns,
+          dsnEnv: String(form.get('dsnEnv') ?? '').trim(),
+          connectionLabel: String(form.get('connectionLabel') ?? '').trim(),
+          tombstoneMode: tombstoneMode || undefined,
+          tombstoneColumn: tombstoneMode
+            ? String(form.get('tombstoneColumn') ?? '').trim()
             : undefined,
+        } : undefined,
         defaultCategory: newCategory,
         defaultTag: newTag,
       })
@@ -167,6 +177,7 @@ export function AdminPage({ initialTab = 'sources' }: { initialTab?: AdminTab })
       setNewCategory('guide')
       setNewTag('docs')
       setNewKind('local_dir')
+      setTombstoneMode('')
       setShowAddForm(false)
       setActionNotice(`소스 '${created.sourceId}' 를 등록하고 문서 ${created.documentCount}건을 색인했습니다.`)
       await loadAll()
@@ -360,11 +371,13 @@ export function AdminPage({ initialTab = 'sources' }: { initialTab?: AdminTab })
                       onChange={(event) => {
                         const kind = event.target.value as SourceKind
                         setNewKind(kind)
-                        setNewTag(kind === 'sqlite' ? 'sqlite' : 'docs')
+                        setNewTag(kind === 'local_dir' ? 'docs' : kind)
                       }}
                     >
                       <option value="local_dir">로컬 문서 폴더</option>
                       <option value="sqlite">SQLite 데이터베이스</option>
+                      <option value="postgres">PostgreSQL</option>
+                      <option value="mysql">MySQL / MariaDB</option>
                     </select>
                   </div>
                   <div className="admin-form-grid">
@@ -394,7 +407,7 @@ export function AdminPage({ initialTab = 'sources' }: { initialTab?: AdminTab })
                       />
                     </div>
                   </div>
-                  <div className="cls-field">
+                  {!isRelational && <div className="cls-field">
                     <label htmlFor="src-path">
                       {newKind === 'sqlite'
                         ? 'SQLite DB 파일 절대 경로 (읽기 전용, 심볼릭 링크 불가)'
@@ -409,8 +422,39 @@ export function AdminPage({ initialTab = 'sources' }: { initialTab?: AdminTab })
                       disabled={busy}
                       onChange={(event) => setNewPath(event.target.value)}
                     />
-                  </div>
-                  {newKind === 'sqlite' && (
+                  </div>}
+                  {isRelational && (
+                    <div className="admin-form-grid">
+                      <div className="cls-field">
+                        <label htmlFor="dsn-env">접속 문자열 환경 변수 이름</label>
+                        <input id="dsn-env" name="dsnEnv" required disabled={busy} />
+                      </div>
+                      <div className="cls-field">
+                        <label htmlFor="connection-label">연결 표시 이름 (선택)</label>
+                        <input id="connection-label" name="connectionLabel" disabled={busy} />
+                      </div>
+                      <div className="cls-field">
+                        <label htmlFor="tombstone-mode">삭제 표시 방식</label>
+                        <select
+                          id="tombstone-mode"
+                          value={tombstoneMode}
+                          disabled={busy}
+                          onChange={(event) => setTombstoneMode(event.target.value as TombstoneMode | '')}
+                        >
+                          <option value="">사용 안 함</option>
+                          <option value="deleted_at">삭제 시각</option>
+                          <option value="boolean_flag">불리언 플래그</option>
+                        </select>
+                      </div>
+                      {tombstoneMode && (
+                        <div className="cls-field">
+                          <label htmlFor="tombstone-column">삭제 표시 컬럼</label>
+                          <input id="tombstone-column" name="tombstoneColumn" required disabled={busy} />
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {newKind !== 'local_dir' && (
                     <>
                       <div className="cls-field">
                         <label htmlFor="sq-select">SELECT 쿼리 (읽기 전용)</label>
@@ -422,6 +466,9 @@ export function AdminPage({ initialTab = 'sources' }: { initialTab?: AdminTab })
                           disabled={busy}
                           onChange={(event) => setSqSelect(event.target.value)}
                         />
+                        {newKind === 'postgres' && (
+                          <small>시간 커서와 삭제 시각은 시간순으로 정렬 가능한 문자열로 변환해 조회하세요.</small>
+                        )}
                       </div>
                       <div className="admin-form-grid">
                         <div className="cls-field">

@@ -1,4 +1,4 @@
-import { categories, documentFormats, documents, isReferenceTopic, isReferenceTopicFilter, searchDocuments, titleMatches, topics, type Document, type ReferenceTopic } from './documents'
+import { isReferenceTopicFilter, loadLocalSamples, type ReferenceTopic } from './documents'
 
 export type DataSourceMode = 'api' | 'local-fallback' | 'local-reference'
 
@@ -14,6 +14,9 @@ export type SearchHitItem = {
   samplePath?: string
   topic?: ReferenceTopic
   hasPairedFormats: boolean
+  matchedSectionId?: string
+  matchedSectionHeading?: string
+  matchedLineStart?: number
 }
 
 export type CategoryCountItem = {
@@ -41,9 +44,23 @@ export type SearchViewResult = {
   snapshot: SnapshotInfo
 }
 
+export type RecommendedTermItem = {
+  term: string
+  category?: string
+  documentCount: number
+}
+
 export type DocumentFormatPair = {
   markdownId: string
   yamlId: string
+}
+
+export type ReaderSectionItem = {
+  sectionId: string
+  heading: string
+  anchor: string
+  lineStart: number
+  lineEnd: number
 }
 
 export type ReaderDocument = {
@@ -60,10 +77,16 @@ export type ReaderDocument = {
   markdown?: string
   samplePath?: string
   topic?: ReferenceTopic
+  sections?: ReaderSectionItem[]
   formats?: DocumentFormatPair
 }
 
-export type ClassificationSource = 'rule' | 'manual'
+export function isSourceCodePath(path?: string): boolean {
+  if (!path) return false
+  return /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|rs|go|java|py|sql|jsp|txt|log)$/i.test(path)
+}
+
+export type ClassificationSource = 'rule' | 'manual' | 'agent'
 
 export type DocumentClassification = {
   documentId: string
@@ -172,6 +195,11 @@ function parseSearchHit(raw: unknown): SearchHitItem {
     samplePath: optionalString(raw, 'sample_path'),
     topic: optionalTopic(raw),
     hasPairedFormats: expectBoolean(raw, 'has_paired_formats'),
+    matchedSectionId: optionalString(raw, 'matched_section_id'),
+    matchedSectionHeading: optionalString(raw, 'matched_section_heading'),
+    matchedLineStart: typeof raw.matched_line_start === 'number' && Number.isFinite(raw.matched_line_start)
+      ? raw.matched_line_start
+      : undefined,
   }
 }
 
@@ -182,6 +210,22 @@ function parseCategoryCount(raw: unknown): CategoryCountItem {
     label: expectString(raw, 'label'),
     count: expectNumber(raw, 'count'),
   }
+}
+
+function parseTopicCounts(raw: unknown): SearchViewResult['topicCounts'] {
+  if (!Array.isArray(raw)) return []
+  const items: SearchViewResult['topicCounts'] = []
+  for (const entry of raw) {
+    if (!isRecord(entry)) continue
+    const id = expectString(entry, 'id')
+    if (!isReferenceTopicFilter(id)) continue
+    items.push({
+      id,
+      label: expectString(entry, 'label'),
+      count: expectNumber(entry, 'count'),
+    })
+  }
+  return items
 }
 
 function parseSearchResponse(raw: unknown): SearchViewResult {
@@ -201,7 +245,7 @@ function parseSearchResponse(raw: unknown): SearchViewResult {
     totalPages: expectNumber(raw, 'total_pages'),
     totalUnfilteredHits: expectNumber(raw, 'total_unfiltered_hits'),
     categoryCounts: rawCounts.map(parseCategoryCount),
-    topicCounts: [],
+    topicCounts: parseTopicCounts(raw.topic_counts),
     relatedSearches: expectStringArray(raw, 'related_searches'),
     hits: rawHits.map(parseSearchHit),
     snapshot: {
@@ -236,6 +280,17 @@ function parseDocumentDetail(raw: unknown): ReaderDocument {
     markdown: optionalString(raw, 'markdown'),
     samplePath: optionalString(raw, 'sample_path'),
     topic: optionalTopic(raw),
+    sections: Array.isArray(raw.sections)
+      ? raw.sections
+          .filter((entry): entry is Record<string, unknown> => isRecord(entry) && typeof entry.section_id === 'string')
+          .map((entry) => ({
+            sectionId: entry.section_id as string,
+            heading: typeof entry.heading === 'string' ? entry.heading : '',
+            anchor: typeof entry.anchor === 'string' ? entry.anchor : '',
+            lineStart: typeof entry.line_start === 'number' && Number.isFinite(entry.line_start) ? entry.line_start : 1,
+            lineEnd: typeof entry.line_end === 'number' && Number.isFinite(entry.line_end) ? entry.line_end : 1,
+          }))
+      : undefined,
     formats,
   }
 }
@@ -243,8 +298,8 @@ function parseDocumentDetail(raw: unknown): ReaderDocument {
 function parseDocumentClassification(raw: unknown): DocumentClassification {
   if (!isRecord(raw)) throw new Error('Invalid classification response payload')
   const source = expectString(raw, 'source')
-  if (source !== 'rule' && source !== 'manual') {
-    throw new Error("Invalid API field 'source': expected 'rule' or 'manual'")
+  if (source !== 'rule' && source !== 'manual' && source !== 'agent') {
+    throw new Error("Invalid API field 'source': expected 'rule', 'manual', or 'agent'")
   }
   return {
     documentId: expectString(raw, 'document_id'),
@@ -273,103 +328,78 @@ function isProxyOrNetworkUnavailableStatus(status: number): boolean {
   return status === 502 || status === 503 || status === 504
 }
 
-export function searchLocalDocuments(
-  query: string,
-  category: string,
-  requestedPage: number,
-  limit: number,
-  corpus: readonly Document[] = documents,
-  topic = '',
-): SearchViewResult {
-  const matches = searchDocuments(query, corpus)
-  const visible = matches.filter((doc) =>
-    (!category || doc.category === category) && (!topic || doc.topic === topic),
-  )
-  if (query && (topic || isReferenceTopic(category))) {
-    visible.sort((a, b) => Number(titleMatches(query, b)) - Number(titleMatches(query, a)))
-  }
-  const pageCount = Math.ceil(visible.length / limit)
-  const page = pageCount > 0 && Number.isSafeInteger(requestedPage)
-    ? Math.max(1, Math.min(requestedPage, pageCount))
-    : 1
-  const pageDocuments = visible.slice((page - 1) * limit, page * limit)
+const FALLBACK_RECOMMENDATIONS: RecommendedTermItem[] = [
+  { term: 'Tantivy', category: 'code', documentCount: 0 },
+  { term: '폐쇄망', category: 'policy', documentCount: 0 },
+  { term: '세대 전환', category: 'manual', documentCount: 0 },
+  { term: 'Rust', category: 'guide', documentCount: 0 },
+  { term: 'Go', category: 'guide', documentCount: 0 },
+  { term: '아키텍처', category: 'design', documentCount: 0 },
+  { term: '백업', category: 'manual', documentCount: 0 },
+  { term: '보안', category: 'policy', documentCount: 0 },
+]
 
-  const relatedSearches = query && visible.length
-    ? [...new Set(visible.map((doc) => doc.tag))]
-        .filter((tag) => !query.toLowerCase().includes(tag.toLowerCase()))
-        .slice(0, 6)
-    : []
-
-  return {
-    query,
-    page,
-    limit,
-    totalHits: visible.length,
-    totalPages: pageCount,
-    totalUnfilteredHits: matches.length,
-    categoryCounts: categories.map((item) => ({
-      id: item.id,
-      label: item.label,
-      count: matches.filter((doc) => doc.category === item.id).length,
-    })),
-    topicCounts: topics.map((item) => ({
-      ...item,
-      count: matches.filter((doc) => doc.topic === item.id).length,
-    })),
-    relatedSearches,
-    hits: pageDocuments.map((doc) => ({
-      documentId: doc.id,
-      title: doc.title,
-      summary: doc.summary,
-      snippet: (doc.summary + ' ' + doc.body).trim(),
-      category: doc.category,
-      source: doc.source,
-      tag: doc.tag,
-      date: doc.date,
-      samplePath: doc.samplePath,
-      topic: doc.topic,
-      hasPairedFormats: Boolean(documentFormats(doc.id)),
-    })),
-    snapshot: {
-      generationId: 'local-samples',
-      epoch: 0,
-    },
-  }
+function fallbackRecommendations(query: string, category: string, limit: number): RecommendedTermItem[] {
+  const q = query.trim().toLowerCase()
+  return FALLBACK_RECOMMENDATIONS.filter((item) => {
+    if (category && item.category && item.category !== category) return false
+    if (!q) return true
+    const lower = item.term.toLowerCase()
+    return lower !== q && lower.includes(q)
+  }).slice(0, limit)
 }
 
-function localFallbackDocument(id: string): ReaderDocument | null {
-  const doc = documents.find((item) => item.id === id)
-  if (!doc) return null
-  const formats = documentFormats(id)
-  return {
-    id: doc.id,
-    title: doc.title,
-    summary: doc.summary,
-    source: doc.source,
-    tag: doc.tag,
-    date: doc.date,
-    category: doc.category,
-    body: doc.body,
-    markdown: doc.markdown,
-    samplePath: doc.samplePath,
-    topic: doc.topic,
-    formats: formats
-      ? { markdownId: formats.markdown.id, yamlId: formats.yaml.id }
-      : undefined,
+export async function fetchRecommendations(
+  params: { query?: string; category?: string; limit?: number },
+  signal: AbortSignal,
+): Promise<RecommendedTermItem[]> {
+  const query = params.query?.trim() ?? ''
+  const category = params.category?.trim() ?? ''
+  const limit = params.limit ?? 8
+  const searchParams = new URLSearchParams()
+  if (query) searchParams.set('q', query)
+  if (category) searchParams.set('category', category)
+  searchParams.set('limit', String(limit))
+
+  try {
+    const response = await fetch(`/api/v1/search/recommendations?${searchParams.toString()}`, { signal })
+    if (!response.ok) {
+      return fallbackRecommendations(query, category, limit)
+    }
+    const raw: unknown = await response.json()
+    if (!isRecord(raw) || !Array.isArray(raw.recommendations)) {
+      return fallbackRecommendations(query, category, limit)
+    }
+    return raw.recommendations
+      .filter((entry): entry is Record<string, unknown> => isRecord(entry) && typeof entry.term === 'string')
+      .map((entry) => ({
+        term: entry.term as string,
+        category: optionalString(entry, 'category'),
+        documentCount: typeof entry.document_count === 'number' && Number.isFinite(entry.document_count)
+          ? entry.document_count
+          : 0,
+      }))
+      .slice(0, limit)
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') throw error
+    return fallbackRecommendations(query, category, limit)
   }
 }
 
 export async function fetchSearch(
-  params: { query: string; category: string; page: number; limit: number },
+  params: { query: string; category: string; topic?: string; page: number; limit: number },
   signal: AbortSignal,
 ): Promise<{ result: SearchViewResult; mode: DataSourceMode }> {
   try {
+    const filters: Record<string, string> = {}
+    if (params.category) filters.category = params.category
+    if (params.topic) filters.topic = params.topic
     const response = await fetch('/api/v1/search', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         query: params.query,
-        filters: params.category ? { category: params.category } : {},
+        filters,
         page: params.page,
         limit: params.limit,
         include_snippets: true,
@@ -378,6 +408,7 @@ export async function fetchSearch(
     })
 
     if (isProxyOrNetworkUnavailableStatus(response.status)) {
+      const { searchLocalDocuments } = await loadLocalSamples()
       return {
         result: searchLocalDocuments(params.query, params.category, params.page, params.limit),
         mode: 'local-fallback',
@@ -386,6 +417,7 @@ export async function fetchSearch(
 
     const contentType = response.headers.get('content-type') ?? ''
     if (!contentType.includes('application/json')) {
+      const { searchLocalDocuments } = await loadLocalSamples()
       return {
         result: searchLocalDocuments(params.query, params.category, params.page, params.limit),
         mode: 'local-fallback',
@@ -406,6 +438,7 @@ export async function fetchSearch(
       throw err
     }
     if (err instanceof TypeError) {
+      const { searchLocalDocuments } = await loadLocalSamples()
       return {
         result: searchLocalDocuments(params.query, params.category, params.page, params.limit),
         mode: 'local-fallback',
@@ -426,6 +459,7 @@ export async function fetchDocument(
 
     if (response.status === 404) {
       const contentType = response.headers.get('content-type') ?? ''
+      const { localFallbackDocument } = await loadLocalSamples()
       if (contentType.includes('application/json')) {
         const doc = localFallbackDocument(id)
         return doc ? { doc, mode: 'local-fallback' } : { doc: null, mode: 'api' }
@@ -434,11 +468,13 @@ export async function fetchDocument(
     }
 
     if (isProxyOrNetworkUnavailableStatus(response.status)) {
+      const { localFallbackDocument } = await loadLocalSamples()
       return { doc: localFallbackDocument(id), mode: 'local-fallback' }
     }
 
     const contentType = response.headers.get('content-type') ?? ''
     if (!contentType.includes('application/json')) {
+      const { localFallbackDocument } = await loadLocalSamples()
       return { doc: localFallbackDocument(id), mode: 'local-fallback' }
     }
 
@@ -455,6 +491,7 @@ export async function fetchDocument(
     if (err instanceof DOMException && err.name === 'AbortError') {
       throw err
     }
+    const { localFallbackDocument } = await loadLocalSamples()
     const doc = localFallbackDocument(id)
     if (doc) return { doc, mode: 'local-fallback' }
     throw err
@@ -559,7 +596,7 @@ export type RelationalSourceOptions = {
   titleColumn: string
   bodyColumn: string
   summaryColumn?: string
-  cursorMode: SqliteCursorKind
+  cursorMode: SqliteCursorMode
   cursorColumn: string
   tombstoneMode?: TombstoneMode
   tombstoneColumn?: string
@@ -712,13 +749,16 @@ function parseRelationalSourceOptions(raw: unknown): RelationalSourceOptions | u
 function parseRegisteredSource(raw: unknown): RegisteredSource {
   if (!isRecord(raw)) throw new Error('Invalid source record payload')
   const kind = optionalString(raw, 'kind') ?? 'local_dir'
-  if (kind !== 'local_dir' && kind !== 'sqlite') throw new Error("Invalid API field 'kind'")
+  if (kind !== 'local_dir' && kind !== 'sqlite' && kind !== 'postgres' && kind !== 'mysql') {
+    throw new Error("Invalid API field 'kind'")
+  }
   return {
     sourceId: expectString(raw, 'source_id'),
     label: expectString(raw, 'label'),
     path: expectString(raw, 'path'),
     kind,
     sqlite: parseSqliteOptions(raw.sqlite),
+    relational: parseRelationalSourceOptions(raw.relational),
     defaultCategory: expectString(raw, 'default_category'),
     defaultTag: expectString(raw, 'default_tag'),
     managedByEnv: expectBoolean(raw, 'managed_by_env'),
