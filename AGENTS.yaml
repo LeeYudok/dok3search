@@ -8,7 +8,7 @@ meta:
   name: dok3search
   description: 'Air-gapped document and code search monorepo (React frontend + Rust Cargo workspace)'
   owner: LeeYudok
-  updated: '2026-11-24'
+  updated: '2026-11-25'
   repo_url: 'https://github.com/LeeYudok/dok3search'
   tracker: github
   issue_tracker_url: 'https://github.com/LeeYudok/dok3search/issues'
@@ -35,10 +35,13 @@ nodes:
 - {id: rustc_error_codes, type: markdown-corpus, label: 'Rust compiler error index from rustc --explain (code/rust)', path: frontend/src/samples/rustc-error-codes/chapters}
 - {id: go_reference, type: markdown-corpus, label: 'Go official reference and Korean and English practice guides (guide/go)', path: frontend/src/samples/go-reference/chapters}
 - {id: doksam_blog, type: markdown-corpus, label: 'Curated technical posts from blog.doksam.com (Rust/Go courses, AI agent guides, airgap/dev practices)', path: frontend/src/samples/doksam-blog/chapters}
+- {id: kordoc_corpus, type: code-corpus, label: 'LeeYudok/kordoc HWP/HWPX/PDF to Markdown TypeScript source-only corpus (code)', path: frontend/src/samples/kordoc/src}
+- {id: polyglot_samples, type: code-corpus, label: 'Polyglot Java/JSP/JS/TS/React/Next.js sample source pack (code)', path: frontend/src/samples/polyglot-samples}
 - {id: comprehensive_rust_importer, type: script, label: 'Convert local mdBook snapshots to Markdown', path: scripts/import-comprehensive-rust.py}
 - {id: rust_official_importer, type: script, label: 'Convert installed Rust Reference and Cargo Book docs to offline Markdown', path: scripts/import-rust-official-components.py}
 - {id: rustdoc_error_importer, type: script, label: 'Convert local rustdoc (std + used crates) and rustc --explain to offline Markdown', path: scripts/import-rustdoc-and-errors.py}
 - {id: doksam_blog_importer, type: script, label: 'Convert curated blog-doksam posts into airgapped Markdown corpus', path: scripts/import-doksam-blog.py}
+- {id: kordoc_importer, type: script, label: 'Import LeeYudok/kordoc src/** TypeScript source-only corpus', path: scripts/import-kordoc-source.py}
 - {id: rust_workspace, type: cargo-workspace, label: 'Rust backend Cargo workspace', path: backend/rust/Cargo.toml}
 - {id: dok3_server, type: rust-binary, label: 'Single server binary entrypoint (dok3search)', path: backend/rust/crates/dok3-server/src/main.rs}
 - {id: dok3_api, type: rust-crate, label: 'Axum HTTP router, security headers, static SPA fallback', path: backend/rust/crates/dok3-api/src/lib.rs}
@@ -49,9 +52,9 @@ nodes:
 - {id: dok3_storage, type: rust-crate, label: 'SQLite change journal, metadata, active generation state', path: backend/rust/crates/dok3-storage/src/lib.rs}
 - {id: dok3_domain, type: rust-crate, label: 'Core domain types, ACL model, and port traits', path: backend/rust/crates/dok3-domain/src/lib.rs}
 - {id: dok3_core, type: rust-crate, label: 'Shared errors, runtime config, common primitives', path: backend/rust/crates/dok3-core/src/lib.rs}
-- {id: dok3_parser, type: rust-crate, label: 'Markdown, HTML, CodeSymbol (Rust/Java/Go/SQL/JSP), PlainText, ParserRegistry', path: backend/rust/crates/dok3-parser/src/lib.rs}
+- {id: dok3_parser, type: rust-crate, label: 'Markdown, HTML, PDF, DOCX, CodeSymbol (Tree-sitter for Rust/Java/Go; SQL/JSP/TS/JS/Python), PlainText, ParserRegistry', path: backend/rust/crates/dok3-parser/src/lib.rs}
 - {id: dok3_analyzer, type: rust-crate, label: 'Korean (mecab-ko-dic kodic + profiles), English, n-gram, identifier analyzers', path: backend/rust/crates/dok3-analyzer/src/lib.rs}
-- {id: dok3_connectors, type: rust-crate, label: 'File, SQLite (sql_guard + batch_limit), MySQL/MariaDB, PostgreSQL, Oracle relational adapters', path: backend/rust/crates/dok3-connectors/src/lib.rs}
+- {id: dok3_connectors, type: rust-crate, label: 'File, SQLite (sql_guard + batch_limit), MySQL/MariaDB, PostgreSQL, Oracle relational adapters, Git/SVN connectors', path: backend/rust/crates/dok3-connectors/src/lib.rs}
 - {id: dok3_benchmark, type: rust-crate, label: 'Reproducible indexing and search load benchmarks', path: backend/rust/crates/dok3-benchmark/src/lib.rs}
 - {id: manual_doc, type: markdown-doc, label: 'Self-operating manual Knowledge Pack', path: docs/manual/dok3search-manual.md}
 - {id: deploy_dockerfile, type: dockerfile, label: 'Multi-stage linux/amd64 image build (SPA + Rust server + knowledge corpus)', path: Dockerfile}
@@ -72,7 +75,10 @@ edges:
 - {from: frontend, to: rustc_error_codes, rel: searches_and_renders_local_corpus}
 - {from: frontend, to: go_reference, rel: searches_and_renders_local_corpus}
 - {from: frontend, to: doksam_blog, rel: searches_and_renders_local_corpus}
+- {from: frontend, to: kordoc_corpus, rel: searches_and_renders_local_corpus}
+- {from: frontend, to: polyglot_samples, rel: searches_and_renders_local_corpus}
 - {from: doksam_blog_importer, to: doksam_blog, rel: generates_from_local_snapshot}
+- {from: kordoc_importer, to: kordoc_corpus, rel: generates_from_local_snapshot}
 - {from: comprehensive_rust_importer, to: comprehensive_rust, rel: generates_from_local_snapshot}
 - {from: rust_official_importer, to: rust_reference, rel: generates_from_installed_rust_docs}
 - {from: rust_official_importer, to: cargo_book, rel: generates_from_installed_rust_docs}
@@ -131,12 +137,14 @@ ports:
 - {id: dok3_server_http, port: 8080, protocol: http, note: 'Default local dev HTTP bind (127.0.0.1); override with DOK3_PORT'}
 
 env_keys:
-  dok3_server: [DOK3_BIND, DOK3_PORT, DOK3_DATA_DIR, DOK3_STATIC_DIR, DOK3_DESIGN_DIR, DOK3_SOURCE_DIR, DOK3_REFRESH_INTERVAL_SECS, DOK3_ENABLE_ADMIN, DOK3_ALLOW_NON_LOOPBACK_BIND, DOK3_ANALYZER_PROFILE, DOK3_DICT_PATH, DOK3_USER_DICT_PATH]
+  dok3_server: [DOK3_BIND, DOK3_PORT, DOK3_DATA_DIR, DOK3_STATIC_DIR, DOK3_DESIGN_DIR, DOK3_SOURCE_DIR, DOK3_REFRESH_INTERVAL_SECS, DOK3_ENABLE_ADMIN, DOK3_ALLOW_NON_LOOPBACK_BIND, DOK3_ANALYZER_PROFILE, DOK3_DICT_PATH, DOK3_USER_DICT_PATH, DOK3_CLASSIFIER_ENDPOINT, DOK3_CLASSIFIER_MODEL, DOK3_SYNONYMS_PATH, DOK3_FAST_STARTUP, DOK3_AUTH_MODE, DOK3_AUTH_USER_HEADER, DOK3_AUTH_GROUPS_HEADER, DOK3_AUTH_TOKENS, DOK3_MCP_AUTH_TOKENS]
 
 commands:
   frontend:
     install: 'npm --prefix frontend ci'
     dev: 'npm --prefix frontend run dev'
+    test: 'npm --prefix frontend run test'
+    coverage: 'npm --prefix frontend run test:coverage'
     build: 'npm --prefix frontend run build'
   rust:
     run: 'cargo run --manifest-path backend/rust/Cargo.toml -p dok3-server'
@@ -149,6 +157,7 @@ commands:
     import_official_rust: "python3 scripts/import-rust-official-components.py --rust-docs-root <toolchain>/share/doc/rust/html --license-root <toolchain>/share/doc/rust/licenses --output-root frontend/src/samples --version '<rustc version>'"
     import_rustdoc_and_errors: 'python3 scripts/import-rustdoc-and-errors.py --output-root frontend/src/samples'
     import_doksam_blog: 'python3 scripts/import-doksam-blog.py --source <blog-doksam>/site/content/blog --output frontend/src/samples/doksam-blog'
+    import_kordoc: 'python3 scripts/import-kordoc-source.py --source <kordoc-dir> --output frontend/src/samples/kordoc'
   checks:
     agents_yaml: scripts/check-agents-yaml.sh
     design_copy: 'python3 scripts/check-design-copy.py'
@@ -187,6 +196,8 @@ docs:
 - {path: frontend/src/samples/rustc-error-codes/README.md, what: 'rustc --explain error index provenance, license and import command'}
 - {path: frontend/src/samples/go-reference/README.md, what: 'Go documentation provenance and license'}
 - {path: frontend/src/samples/doksam-blog/README.md, what: 'blog.doksam.com curated technical corpus provenance'}
+- {path: frontend/src/samples/kordoc/README.md, what: 'LeeYudok/kordoc TypeScript source-only corpus provenance'}
+- {path: frontend/src/samples/polyglot-samples/README.md, what: 'Polyglot Java/JSP/JS/TS/React/Next.js sample source pack'}
 - {path: deploy/doksam/README.md, what: 'dok3search doksam k3s deployment, rollback rehearsal and verification'}
 - {path: deploy/windows/README.md, what: 'dok3search Windows Service installation, recovery and smoke check'}
 - {path: config/ax-workspace.example.yaml, what: 'Google AX Workspace and P8 Task manifest example'}

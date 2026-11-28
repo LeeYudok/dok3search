@@ -113,3 +113,15 @@ fn treesitter_code_parser_handles_multiline_rust_java_and_go() {
         go_parsed.sections
     );
 }
+
+#[test]
+fn treesitter_symbols_on_one_line_share_valid_line_bounds() {
+    let source = b"fn first() {} fn second() {}";
+    let parsed = CodeSymbolParser::new().parse("inline.rs", source).unwrap();
+
+    assert_eq!(parsed.sections.len(), 2);
+    for section in parsed.sections {
+        assert_eq!((section.line_start, section.line_end), (1, 1));
+        assert_eq!(section.body.as_bytes(), source);
+    }
+}

@@ -5,7 +5,7 @@ use std::process::Command;
 use dok3_core::Dok3Error;
 use dok3_domain::{DocumentId, SourceId};
 
-use crate::local_fs::{DEFAULT_MAX_FILE_BYTES, ScannedFile, SourceConfig, media_type_for_ext};
+use crate::local_fs::{ScannedFile, SourceConfig, media_type_for_ext};
 
 /// Output of a VCS CLI command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -200,10 +200,7 @@ impl<R: VcsCommandRunner> GitRepoConnector<R> {
                 continue;
             }
             let size_bytes = blob.stdout.len() as u64;
-            let limit = self
-                .config
-                .max_file_bytes
-                .min(DEFAULT_MAX_FILE_BYTES.max(self.config.max_file_bytes));
+            let limit = self.config.max_file_bytes;
             if size_bytes > limit {
                 batch
                     .skipped
@@ -244,6 +241,7 @@ impl<R: VcsCommandRunner> SvnConnector<R> {
         Self { config, runner }
     }
 
+    /// Returns the working-copy root revision. Run `svn update` to advance it.
     pub fn head_revision(&self) -> Result<String, Dok3Error> {
         let out = self.runner.run(
             "svn",
@@ -333,6 +331,13 @@ impl<R: VcsCommandRunner> SvnConnector<R> {
                 batch
                     .skipped
                     .push(format!("{rel}: svn cat failed: {}", out.stderr.trim()));
+                continue;
+            }
+            let limit = self.config.max_file_bytes;
+            if out.stdout.len() as u64 > limit {
+                batch
+                    .skipped
+                    .push(format!("{rel}: exceeds max_file_bytes ({limit})"));
                 continue;
             }
             batch.files.push(make_scanned_file(

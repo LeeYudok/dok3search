@@ -10,10 +10,12 @@ import {
   type DocumentClassification,
   fetchClassification,
   fetchDocument,
+  isSourceCodePath,
   type ReaderDocument,
   updateClassification,
 } from './api'
-import { categories, categoryLabels, designDocuments, documentHeadingId, isReferenceTopic, searchUrl, topics, type Document } from './documents'
+import { CodeDocumentViewer, parseSymbolOutlineItem } from './code-viewer'
+import { categories, categoryLabels, documentHeadingId, isReferenceTopic, loadLocalSamples, searchUrl, topics, type Document } from './documents'
 import type { ReferenceCorpus } from './reference-corpus'
 
 const designParser = unified().use(remarkParse).use(remarkGfm)
@@ -115,12 +117,13 @@ function sectionIdForHash(
   })?.id
 }
 
-function MarkdownBody({ markdown, sections, samplePath, corpus, corpora }: {
+function MarkdownBody({ markdown, sections, samplePath, corpus, corpora, designDocs = [] }: {
   markdown: string
   sections: DocumentSection[]
   samplePath?: string
   corpus?: ReferenceCorpus
   corpora?: readonly ReferenceCorpus[]
+  designDocs?: readonly Document[]
 }) {
   function headingId(line?: number) {
     return sections.find((entry) => entry.line === line)?.id
@@ -172,7 +175,7 @@ function MarkdownBody({ markdown, sections, samplePath, corpus, corpora }: {
             '/samples/' + item.folder + '/' + doc.samplePath === target.pathname,
           )
           const linkedDoc: Document | undefined = referenceMatch?.doc ??
-            designDocuments.find((entry) => '/' + entry.samplePath === target.pathname)
+            designDocs.find((entry) => '/' + entry.samplePath === target.pathname)
           if (!linkedDoc) return ''
           const linkedCorpus = referenceMatch?.corpus ?? corpus
           const sectionId = target.hash && linkedDoc.markdown
@@ -230,6 +233,16 @@ export function DocumentPage({ id, corpora }: { id: string; corpora?: readonly R
   const [clsSaving, setClsSaving] = useState(false)
   const [clsError, setClsError] = useState<string | null>(null)
   const [clsNotice, setClsNotice] = useState<string | null>(null)
+  const [designDocs, setDesignDocs] = useState<readonly Document[]>([])
+
+  useEffect(() => {
+    if (corpora?.length) return
+    let active = true
+    void loadLocalSamples().then(({ designDocuments }) => {
+      if (active) setDesignDocs(designDocuments)
+    }, () => {})
+    return () => { active = false }
+  }, [corpora])
 
   function syncDraftFromClassification(next: DocumentClassification) {
     setClsCategory(next.category)
@@ -374,7 +387,7 @@ export function DocumentPage({ id, corpora }: { id: string; corpora?: readonly R
       const ratio = maxScroll > 0 ? Math.min(1, Math.max(0, window.scrollY / maxScroll)) : 1
       bar.style.transform = 'scaleX(' + ratio + ')'
 
-      const headings = [...article.querySelectorAll<HTMLElement>('.article-copy h2[id]')]
+      const headings = [...article.querySelectorAll<HTMLElement>('.article-copy h2[id], .article-copy [data-symbol-anchor]')]
       const offset = 110
       let current = headings[0]
       for (const heading of headings) {
@@ -423,13 +436,21 @@ export function DocumentPage({ id, corpora }: { id: string; corpora?: readonly R
     }
   }, [doc])
 
+  const isCodeDoc = !corpus && Boolean(doc && isSourceCodePath(doc.samplePath) && doc.body.trim())
+  const codeOutline = useMemo(() => {
+    if (!isCodeDoc || !doc?.sections?.length) return []
+    return doc.sections
+      .map(parseSymbolOutlineItem)
+      .filter((item): item is NonNullable<typeof item> => item !== null)
+  }, [isCodeDoc, doc])
+
   const sections = useMemo(
     () => doc?.markdown ? markdownSections(doc.markdown, Boolean(corpus)) : [{ label: '본문', id: 'body' }],
     [doc, corpus],
   )
   const mainSections = sections.filter(({ depth }) => depth === undefined || depth === 2)
   const fallbackBody = Boolean(doc?.markdown && mainSections.length === 0)
-  const readerSummary = corpus ? '' : doc?.summary
+  const readerSummary = corpus || isCodeDoc ? '' : doc?.summary
   const tocSections = [
     ...(readerSummary ? [{ id: 'overview', label: '요약' }] : []),
     ...(fallbackBody ? [{ id: 'body', label: '본문' }] : mainSections),
@@ -453,7 +474,7 @@ export function DocumentPage({ id, corpora }: { id: string; corpora?: readonly R
         </div>
         {doc && <div className="read-progress" aria-hidden="true"><div ref={progress} /></div>}
       </header>
-      <main id="content" className="shell reader" ref={reader}>
+      <main id="content" className={isCodeDoc ? 'shell reader reader-code' : 'shell reader'} ref={reader}>
         {readerState.status === 'loading' && (
           <p className="empty" role="status">문서를 불러오는 중입니다.</p>
         )}
@@ -479,7 +500,11 @@ export function DocumentPage({ id, corpora }: { id: string; corpora?: readonly R
                       {classification.manualLocked
                         ? <LockSimple size={13} weight="bold" aria-hidden="true" />
                         : <SlidersHorizontal size={13} aria-hidden="true" />}
-                      {classification.manualLocked ? '수동 수정 유지됨' : '규칙 자동 분류'}
+                      {classification.manualLocked
+                        ? '수동 수정 유지됨'
+                        : classification.source === 'agent'
+                          ? 'AI 자동 분류'
+                          : '규칙 자동 분류'}
                     </span>
                     <button
                       type="button"
@@ -609,10 +634,24 @@ export function DocumentPage({ id, corpora }: { id: string; corpora?: readonly R
                   <h2 id="overview">요약</h2>
                   <p>{readerSummary}</p>
                 </section>}
-                {doc.markdown ? (
+                {isCodeDoc && doc ? (
+                  <CodeDocumentViewer
+                    body={doc.body}
+                    samplePath={doc.samplePath}
+                    sections={doc.sections ?? []}
+                    activeAnchor={activeSection}
+                    markdownFallbackRender={() =>
+                      doc.markdown ? (
+                        <MarkdownBody markdown={doc.markdown} sections={sections} samplePath={doc.samplePath} corpus={corpus} corpora={corpora} designDocs={designDocs} />
+                      ) : (
+                        <pre><code>{doc.body}</code></pre>
+                      )
+                    }
+                  />
+                ) : doc.markdown ? (
                   <section>
                     {fallbackBody && <h2 id="body">본문</h2>}
-                    <MarkdownBody markdown={doc.markdown} sections={sections} samplePath={doc.samplePath} corpus={corpus} corpora={corpora} />
+                    <MarkdownBody markdown={doc.markdown} sections={sections} samplePath={doc.samplePath} corpus={corpus} corpora={corpora} designDocs={designDocs} />
                   </section>
                 ) : (
                   <section aria-labelledby="body">
@@ -632,11 +671,24 @@ export function DocumentPage({ id, corpora }: { id: string; corpora?: readonly R
                   ))}
                 </div>
               </article>
-              <nav className="article-toc" aria-label="이 문서의 목차">
-                <strong>목차</strong>
-                {tocSections.map(({ id: secId, label }) => (
-                  <a key={secId} href={'#' + secId} aria-current={activeSection === secId ? 'location' : undefined}>{label}</a>
-                ))}
+              <nav className="article-toc" aria-label={isCodeDoc ? '심볼 목차' : '이 문서의 목차'}>
+                <strong>{isCodeDoc ? '심볼' : '목차'}</strong>
+                {isCodeDoc && codeOutline.length > 0
+                  ? codeOutline.map((sym) => (
+                      <a
+                        key={sym.id}
+                        href={'#' + sym.id}
+                        className="toc-sym-row"
+                        aria-current={activeSection === sym.id ? 'location' : undefined}
+                      >
+                        <span className="toc-sym-kind">{sym.kind}</span>
+                        <span className="toc-sym-name">{sym.name}</span>
+                        <span className="toc-sym-line">L{sym.lineStart}</span>
+                      </a>
+                    ))
+                  : tocSections.map(({ id: secId, label }) => (
+                      <a key={secId} href={'#' + secId} aria-current={activeSection === secId ? 'location' : undefined}>{label}</a>
+                    ))}
               </nav>
             </div>
           </>

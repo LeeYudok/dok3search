@@ -12,14 +12,14 @@ pub const DEFAULT_MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
 /// File extensions scanned by [`SourceConfig::supported_document_defaults`].
 ///
-/// Markdown, HTML, source code (`rs`, `java`, `go`, `sql`, `jsp`) and plain text (`txt`, `log`)
+/// Markdown, HTML, source code (`rs`, `java`, `go`, `sql`, `jsp`, `ts`, `tsx`, `mts`, `cts`, `js`, `jsx`, `mjs`, `cjs`, `py`) and plain text (`txt`, `log`)
 /// match the parsers registered in `dok3_parser::ParserRegistry`. Structured data extensions
 /// (`json`, `yaml`, `yml`, `toml`, `xml`, `csv`) are intentionally excluded: knowledge trees such as
 /// `frontend/src/samples` carry corpus manifests (`index.json`, `provenance.json`) and design
 /// YAML that must not be indexed as standalone documents.
 pub const DEFAULT_DOCUMENT_EXTENSIONS: &[&str] = &[
     "md", "markdown", "mdown", "mkd", "html", "htm", "pdf", "docx", "rs", "java", "go", "sql",
-    "jsp", "txt", "log",
+    "jsp", "ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "py", "txt", "log",
 ];
 
 /// Configuration describing a local filesystem knowledge source.
@@ -294,7 +294,11 @@ pub fn build_document(
         revision_id: RevisionId::new("pending"),
         source_id: config.source_id.clone(),
         source: config.source_label.clone(),
-        title: parsed.title.clone(),
+        title: disambiguate_document_title(
+            &scanned.relative_path,
+            &scanned.filename,
+            &parsed.title,
+        ),
         summary,
         category: config.category.clone(),
         topic: None,
@@ -311,6 +315,51 @@ pub fn build_document(
         body: parsed.normalized_text.clone(),
         markdown: Some(render_reader_markdown(scanned, parsed)),
         sections: parsed.sections.clone(),
+    }
+}
+
+fn disambiguate_document_title(relative_path: &str, filename: &str, parsed_title: &str) -> String {
+    if parsed_title != filename || !relative_path.contains('/') {
+        return parsed_title.to_string();
+    }
+    let stem = filename
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let is_ambiguous = matches!(
+        stem.as_str(),
+        "page"
+            | "layout"
+            | "route"
+            | "loading"
+            | "error"
+            | "not-found"
+            | "template"
+            | "default"
+            | "middleware"
+            | "instrumentation"
+            | "index"
+            | "mod"
+            | "lib"
+            | "main"
+    );
+    if !is_ambiguous {
+        return parsed_title.to_string();
+    }
+    let normalized = relative_path.replace('\\', "/");
+    let trimmed = if let Some(after_samples) = normalized.strip_prefix("samples/") {
+        after_samples
+            .split_once('/')
+            .map_or(normalized.as_str(), |(_, rest)| rest)
+    } else {
+        normalized.as_str()
+    };
+    let segments: Vec<&str> = trimmed.split('/').filter(|s| !s.is_empty()).collect();
+    if segments.len() <= 5 {
+        trimmed.to_string()
+    } else {
+        segments[segments.len() - 4..].join("/")
     }
 }
 
@@ -351,9 +400,15 @@ fn render_reader_markdown(scanned: &ScannedFile, parsed: &ParsedDocument) -> Str
         } else {
             heading
         };
+        let safe_heading = heading
+            .replace('\\', "\\\\")
+            .replace('_', "\\_")
+            .replace('*', "\\*");
         let body = section.body.trim_end_matches('\n');
         let fence = fence_for(body);
-        blocks.push(format!("## {heading}\n\n{fence}{lang}\n{body}\n{fence}"));
+        blocks.push(format!(
+            "## {safe_heading}\n\n{fence}{lang}\n{body}\n{fence}"
+        ));
     }
     blocks.join("\n\n")
 }
@@ -379,6 +434,9 @@ fn fence_language(media_type: &str) -> &'static str {
         "text/x-go" => "go",
         "application/sql" => "sql",
         "application/jsp" => "jsp",
+        "text/typescript" => "ts",
+        "text/javascript" => "js",
+        "text/x-python" => "python",
         "application/json" => "json",
         "application/yaml" => "yaml",
         "application/toml" => "toml",
@@ -436,6 +494,9 @@ pub(crate) fn media_type_for_ext(ext: &str) -> &'static str {
         "go" => "text/x-go",
         "sql" => "application/sql",
         "jsp" => "application/jsp",
+        "ts" | "tsx" | "mts" | "cts" => "text/typescript",
+        "js" | "jsx" | "mjs" | "cjs" => "text/javascript",
+        "py" => "text/x-python",
         "json" => "application/json",
         "yaml" | "yml" => "application/yaml",
         "toml" => "application/toml",

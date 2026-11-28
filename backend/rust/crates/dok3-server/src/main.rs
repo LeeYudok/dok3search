@@ -2,6 +2,9 @@
 
 mod classification;
 mod corpus_meta;
+#[cfg(test)]
+mod knowledge_foundation_eval;
+mod llm_classifier;
 mod local_index;
 // --- slice-B: mcp ---
 mod mcp;
@@ -16,7 +19,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use dok3_analyzer::{AnalyzerConfig, AnalyzerProfile, configure_runtime};
-use dok3_api::ApiState;
+use dok3_api::{ApiState, AuthConfig};
 use dok3_core::ServerConfig;
 use dok3_domain::Principal;
 use dok3_search::{InMemorySearchRepository, SearchService};
@@ -57,15 +60,38 @@ async fn run() -> Result<(), String> {
     // --- /slice-B: mcp ---
     match mode {
         mcp::CliMode::WindowsService => win_service::run_as_service(),
-        mcp::CliMode::McpStdio => run_server(true, shutdown_signal(), || {}).await,
-        mcp::CliMode::Http => run_server(false, shutdown_signal(), || {}).await,
+        mcp::CliMode::McpStdio => {
+            run_server_mode(Some(mcp::CliMode::McpStdio), shutdown_signal(), || {}).await
+        }
+        mcp::CliMode::AcpStdio => {
+            run_server_mode(Some(mcp::CliMode::AcpStdio), shutdown_signal(), || {}).await
+        }
+        mcp::CliMode::Http => run_server_mode(None, shutdown_signal(), || {}).await,
     }
 }
 
 /// Runs the server until `shutdown` resolves. `on_ready` is invoked right after the HTTP listener
-/// is bound (never in stdio MCP mode, which has no listener).
+/// is bound (never in stdio MCP/ACP mode, which has no listener).
+#[allow(dead_code)]
 pub(crate) async fn run_server<F, R>(
     mcp_stdio: bool,
+    shutdown: F,
+    on_ready: R,
+) -> Result<(), String>
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+    R: FnOnce(),
+{
+    run_server_mode(
+        mcp_stdio.then_some(mcp::CliMode::McpStdio),
+        shutdown,
+        on_ready,
+    )
+    .await
+}
+
+async fn run_server_mode<F, R>(
+    stdio_mode: Option<mcp::CliMode>,
     shutdown: F,
     on_ready: R,
 ) -> Result<(), String>
@@ -94,17 +120,29 @@ where
     let doc_count = service.health_ready(mode).document_count;
     // --- slice-B: mcp ---
     let search_arc = Arc::new(service);
-    if mcp_stdio {
-        eprintln!("dok3search MCP stdio ready (docs={doc_count}, mode={mode})");
-        return mcp::serve_stdio(search_arc).await;
+    match stdio_mode {
+        Some(mcp::CliMode::McpStdio) => {
+            eprintln!("dok3search MCP stdio ready (docs={doc_count}, mode={mode})");
+            return mcp::serve_stdio(search_arc).await;
+        }
+        Some(mcp::CliMode::AcpStdio) => {
+            eprintln!("dok3search ACP stdio ready (docs={doc_count}, mode={mode})");
+            return mcp::serve_acp_stdio(search_arc).await;
+        }
+        _ => {}
     }
     let state = build_api_state(
         &config,
         Arc::clone(&search_arc),
         mode,
         persistent_runtime.as_ref(),
-    );
-    let app = mcp::build_app(state, static_dir.clone());
+    )?;
+    let mcp_tokens = match std::env::var("DOK3_MCP_AUTH_TOKENS") {
+        Ok(tokens) => Some(tokens),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(err) => return Err(format!("cannot read DOK3_MCP_AUTH_TOKENS: {err}")),
+    };
+    let app = mcp::build_app(state, static_dir.clone(), mcp_tokens.as_deref())?;
     // --- /slice-B: mcp ---
 
     let worker: Option<WorkerHandle> =
@@ -150,14 +188,46 @@ fn open_runtime(
         );
     }
 
+    let classifier = config
+        .classifier_endpoint
+        .as_deref()
+        .map(|ep| llm_classifier::OfflineLlmClassifier::new(ep, config.classifier_model.as_deref()))
+        .transpose()?
+        .map(Arc::new);
+
     // --- slice-C: persistent-store ---
     match (config.source_dir.as_deref(), config.data_dir.as_deref()) {
         (Some(root), Some(data_dir)) => {
             validate_source_bind(&config.bind, config.allow_non_loopback_bind)?;
-            let (runtime, report) =
-                PersistentRuntime::open_with_refresh(root, data_dir, config.refresh_interval_secs)?;
+            let (runtime, report, needs_bg_refresh) = if config.fast_startup {
+                PersistentRuntime::open_fast_startup(
+                    root,
+                    data_dir,
+                    config.refresh_interval_secs,
+                    classifier,
+                )?
+            } else {
+                let (rt, rep) = PersistentRuntime::open_with_options(
+                    root,
+                    data_dir,
+                    config.refresh_interval_secs,
+                    classifier,
+                )?;
+                (rt, rep, false)
+            };
             print_build_report("persistent Markdown snapshot", &report);
             let runtime = Arc::new(runtime);
+            if needs_bg_refresh {
+                let bg_rt = Arc::clone(&runtime);
+                std::thread::Builder::new()
+                    .name("dok3-startup-refresh".to_string())
+                    .spawn(move || {
+                        if let Err(err) = bg_rt.refresh() {
+                            eprintln!("background startup refresh failed: {err}");
+                        }
+                    })
+                    .map_err(|err| format!("failed to spawn startup refresh: {err}"))?;
+            }
             let service = runtime.service().clone();
             Ok((service, "tantivy-persistent", Some(runtime)))
         }
@@ -185,19 +255,28 @@ fn build_api_state(
     search: Arc<SearchService>,
     mode: &str,
     persistent_runtime: Option<&Arc<PersistentRuntime>>,
-) -> ApiState {
+) -> Result<ApiState, String> {
     let mut state = ApiState::new(search);
     if config.admin_enabled {
         state = state.with_principal(Principal::local_admin());
     }
+    let auth = AuthConfig::from_parts(
+        &config.auth_mode,
+        &config.auth_user_header,
+        &config.auth_groups_header,
+        config.auth_tokens.as_deref(),
+    )
+    .map_err(|err| err.to_string())?;
+    state = state.with_auth(auth);
     if let Some(runtime) = persistent_runtime {
         state = state
             .with_index_jobs(Arc::clone(runtime) as _)
             .with_classification(Arc::clone(runtime) as _)
-            .with_sources(Arc::clone(runtime) as _);
+            .with_sources(Arc::clone(runtime) as _)
+            .with_document_mutations(Arc::clone(runtime) as _);
     }
     state.mode = mode.into();
-    state
+    Ok(state)
 }
 
 fn print_build_report(label: &str, report: &local_index::BuildReport) {
@@ -278,6 +357,7 @@ fn maybe_compile_kodic(args: &[String]) -> Result<Option<String>, String> {
 fn configure_analyzer_from_config(
     config: &ServerConfig,
 ) -> Result<dok3_analyzer::AnalyzerRuntimeInfo, String> {
+    dok3_analyzer::configure_synonyms(config.synonyms_path.as_deref())?;
     let profile = match config.analyzer_profile.as_deref() {
         Some(raw) => raw.parse::<AnalyzerProfile>()?,
         None if config.dict_path.is_some() => AnalyzerProfile::NoriMixed,
@@ -384,9 +464,10 @@ mod tests {
 
         let (service, mode, persistent) = open_runtime(&config, None).unwrap();
         let search_arc = Arc::new(service);
-        let state = build_api_state(&config, Arc::clone(&search_arc), mode, persistent.as_ref());
+        let state =
+            build_api_state(&config, Arc::clone(&search_arc), mode, persistent.as_ref()).unwrap();
         assert!(state.default_principal.is_admin);
-        let app = mcp::build_app(state, None);
+        let app = mcp::build_app(state, None, Some("test-key:mcp-test:public")).unwrap();
 
         let list_resp = app
             .clone()
@@ -460,6 +541,7 @@ mod tests {
         let mcp_req = Request::builder()
             .method(Method::POST)
             .uri("/mcp")
+            .header(header::AUTHORIZATION, "Bearer test-key")
             .header(header::CONTENT_TYPE, "application/json")
             .header("MCP-Protocol-Version", "2026-07-28")
             .body(Body::from(
@@ -489,8 +571,8 @@ mod tests {
         let config = ServerConfig::default();
         let (service, mode, persistent) = open_runtime(&config, None).unwrap();
         let search = Arc::new(service);
-        let state = build_api_state(&config, search, mode, persistent.as_ref());
-        let app = mcp::build_app(state, None);
+        let state = build_api_state(&config, search, mode, persistent.as_ref()).unwrap();
+        let app = mcp::build_app(state, None, Some("test-key:mcp-test:public")).unwrap();
 
         for path in ["/health", "/health/ready"] {
             let resp = app
