@@ -1,6 +1,6 @@
 //! Agent-to-Agent (A2A) Agent Card and JSON-RPC 2.0 task adapter.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use dok3_domain::{Principal, SearchRequest};
@@ -79,11 +79,19 @@ pub fn default_agent_card() -> AgentCard {
     }
 }
 
+const MAX_A2A_TASKS: usize = 256;
+
+#[derive(Default)]
+struct TaskStore {
+    entries: HashMap<(String, String), Value>,
+    order: VecDeque<(String, String)>,
+}
+
 /// Stateful A2A JSON-RPC 2.0 handler (`tasks/send`, `tasks/get`) delegating to [`SearchService`].
 #[derive(Clone)]
 pub struct A2aServer {
     search: Arc<SearchService>,
-    tasks: Arc<Mutex<HashMap<String, Value>>>,
+    tasks: Arc<Mutex<TaskStore>>,
 }
 
 impl A2aServer {
@@ -91,7 +99,7 @@ impl A2aServer {
     pub fn new(search: Arc<SearchService>) -> Self {
         Self {
             search,
-            tasks: Arc::new(Mutex::new(HashMap::new())),
+            tasks: Arc::new(Mutex::new(TaskStore::default())),
         }
     }
 
@@ -111,7 +119,7 @@ impl A2aServer {
 
         match method {
             "tasks/send" => self.handle_tasks_send(id, &params, principal),
-            "tasks/get" => self.handle_tasks_get(id, &params),
+            "tasks/get" => self.handle_tasks_get(id, &params, principal),
             other => rpc_err(
                 id,
                 JSONRPC_METHOD_NOT_FOUND,
@@ -159,29 +167,36 @@ impl A2aServer {
                         }
                     ]
                 });
+                let key = (principal.subject.clone(), task_id.to_string());
                 let mut store = self
                     .tasks
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                if store.len() >= 256 {
-                    store.clear();
+                if !store.entries.contains_key(&key) {
+                    if store.entries.len() >= MAX_A2A_TASKS
+                        && let Some(oldest) = store.order.pop_front()
+                    {
+                        store.entries.remove(&oldest);
+                    }
+                    store.order.push_back(key.clone());
                 }
-                store.insert(task_id.to_string(), task.clone());
+                store.entries.insert(key, task.clone());
                 json!({ "jsonrpc": "2.0", "id": id, "result": task })
             }
             Err(err) => rpc_err(id, -32000, &err.to_string()),
         }
     }
 
-    fn handle_tasks_get(&self, id: Value, params: &Value) -> Value {
+    fn handle_tasks_get(&self, id: Value, params: &Value, principal: &Principal) -> Value {
         let Some(task_id) = params.get("id").and_then(Value::as_str) else {
             return rpc_err(id, JSONRPC_INVALID_PARAMS, "params.id is required");
         };
+        let key = (principal.subject.clone(), task_id.to_string());
         let store = self
             .tasks
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        match store.get(task_id) {
+        match store.entries.get(&key) {
             Some(task) => json!({ "jsonrpc": "2.0", "id": id, "result": task }),
             None => rpc_err(id, -32001, &format!("task '{task_id}' not found")),
         }
