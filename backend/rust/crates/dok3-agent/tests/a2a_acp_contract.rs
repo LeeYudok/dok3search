@@ -224,13 +224,14 @@ async fn a2a_with_auth_enforces_bearer_while_discovery_stays_public() {
     let search = search_service();
     let mcp_server = Arc::new(McpServer::new(search, Principal::anonymous_public()));
     let mcp_router = build_mcp_router(Arc::clone(&mcp_server));
-    let resolver: PrincipalResolver = Arc::new(|headers| {
-        match headers.get("authorization").and_then(|v| v.to_str().ok()) {
-            Some("Bearer valid-token") => Ok(Principal::anonymous_public()),
-            Some("Bearer forbidden-token") => Err(Dok3Error::Forbidden("denied".to_string())),
-            _ => Err(Dok3Error::InvalidInput("missing bearer".to_string())),
-        }
-    });
+    let resolver: PrincipalResolver =
+        Arc::new(
+            |headers| match headers.get("authorization").and_then(|v| v.to_str().ok()) {
+                Some("Bearer valid-token") => Ok(Principal::anonymous_public()),
+                Some("Bearer forbidden-token") => Err(Dok3Error::Forbidden("denied".to_string())),
+                _ => Err(Dok3Error::InvalidInput("missing bearer".to_string())),
+            },
+        );
     let app = build_agent_router_with_auth(mcp_server, 2, "in-memory-fake", mcp_router, resolver);
 
     let card_resp = app

@@ -646,7 +646,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
-        assert_eq!(unauth.headers().get(header::WWW_AUTHENTICATE).unwrap(), "Bearer");
+        assert_eq!(
+            unauth.headers().get(header::WWW_AUTHENTICATE).unwrap(),
+            "Bearer"
+        );
 
         let bad = app
             .clone()
