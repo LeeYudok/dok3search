@@ -883,7 +883,7 @@ pub struct FileBatchRequest {
     pub svcids: Vec<String>,
     #[serde(default)]
     pub names: Vec<String>,
-    #[serde(default)]
+    #[serde(default, alias = "body")]
     pub include_body: bool,
     #[serde(default)]
     pub limit: Option<usize>,
