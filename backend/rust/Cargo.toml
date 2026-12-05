@@ -1,0 +1,59 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/dok3-core",
+    "crates/dok3-domain",
+    "crates/dok3-storage",
+    "crates/dok3-connectors",
+    "crates/dok3-parser",
+    "crates/dok3-analyzer",
+    "crates/dok3-index",
+    "crates/dok3-index-manager",
+    "crates/dok3-search",
+    "crates/dok3-agent",
+    "crates/dok3-api",
+    "crates/dok3-benchmark",
+    "crates/dok3-server",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+dok3-core = { path = "crates/dok3-core" }
+dok3-domain = { path = "crates/dok3-domain" }
+dok3-storage = { path = "crates/dok3-storage" }
+dok3-connectors = { path = "crates/dok3-connectors" }
+dok3-parser = { path = "crates/dok3-parser" }
+dok3-analyzer = { path = "crates/dok3-analyzer" }
+dok3-index = { path = "crates/dok3-index" }
+dok3-index-manager = { path = "crates/dok3-index-manager" }
+dok3-search = { path = "crates/dok3-search" }
+dok3-agent = { path = "crates/dok3-agent" }
+dok3-api = { path = "crates/dok3-api" }
+dok3-benchmark = { path = "crates/dok3-benchmark" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tantivy = "0.27"
+thiserror = "2.0"
+axum = "0.8"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.7", features = ["fs", "compression-gzip", "compression-br"] }
+http-body-util = "0.1"
+sha2 = "0.10"
+rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }
+ego-tree = "0.11.1"
+scraper = { version = "0.29", default-features = false, features = ["errors", "main"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
+lopdf = { version = "0.47", default-features = false }
+tree-sitter = "0.27"
+tree-sitter-rust = "0.24"
+tree-sitter-java = "0.23"
+tree-sitter-go = "0.25"
+postgres = "0.19"
+mysql = { version = "28.0", default-features = false, features = ["minimal-rust", "buffer-pool"] }
+windows-service = "0.8"

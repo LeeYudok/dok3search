@@ -1,0 +1,17 @@
+[package]
+name = "dok3-connectors"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+dok3-core.workspace = true
+dok3-domain.workspace = true
+rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }
+sha2.workspace = true
+postgres.workspace = true
+mysql.workspace = true
+
+[dev-dependencies]
+dok3-parser.workspace = true

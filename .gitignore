@@ -1,0 +1,15 @@
+node_modules/
+dist/
+coverage/
+*.lcov
+lcov.info
+target/
+offline-bundles/
+.offline-cache/
+.cargo/config.toml
+backend/rust/.cargo/config.toml
+backend/rust/vendor/
+.DS_Store
+.env
+.env.*
+!.env.example
