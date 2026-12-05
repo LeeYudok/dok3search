@@ -983,7 +983,29 @@ fn ident_mode_matches_whole_identifier_only() {
     index
         .upsert_document(&code_doc("suffix", "verifyUserBackup", "pt/C.java", "pt"))
         .unwrap();
+    for (id, body) in [
+        ("body-exact", "var _CONST_DP_LIMIT = 100;"),
+        ("body-suffix", "var _CONST_DP_LIMIT_BACKUP = 200;"),
+        ("body-prefix", "var X_CONST_DP_LIMIT = 300;"),
+    ] {
+        let mut document = code_doc(id, "UnrelatedHeading", &format!("pt/{id}.js"), "pt");
+        document.body = body.into();
+        index.upsert_document(&document).unwrap();
+    }
     index.commit_and_reload(None).unwrap();
+
+    let body_hits = index
+        .search(
+            &public,
+            &SearchRequest {
+                query: "_CONST_DP_LIMIT".into(),
+                search_mode: dok3_domain::SearchMode::Ident,
+                ..SearchRequest::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(body_hits.total_hits, 1);
+    assert_eq!(body_hits.hits[0].document_id.as_str(), "body-exact");
 
     let resp = index
         .search(

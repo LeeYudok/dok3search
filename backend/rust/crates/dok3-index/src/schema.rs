@@ -1,5 +1,7 @@
 //! Tantivy schema definition, tokenizer registration, and document serialization helpers.
 
+use std::collections::HashSet;
+
 use dok3_analyzer::SectionCandidate;
 use dok3_core::Dok3Error;
 use dok3_domain::Document;
@@ -13,7 +15,7 @@ use tantivy::{Index, TantivyDocument};
 use crate::tokenizer::{GramTokenizer, TextTokenizer};
 
 /// Increment when index field definitions or tokenizers change incompatibly.
-pub const SCHEMA_VERSION: u32 = 5;
+pub const SCHEMA_VERSION: u32 = 6;
 /// Tokenizer name for general words and code identifier segments.
 pub const TOKENIZER_TEXT: &str = "dok3_text_v2";
 /// Tokenizer name for 2-3 character n-gram partial matching.
@@ -35,6 +37,7 @@ pub struct IndexFields {
     pub summary: Field,
     pub tags_text: Field,
     pub symbols: Field,
+    pub identifier_exact: Field,
     pub path_text: Field,
     /// Unanalyzed (STRING) copy of the document's relative path, used for exact
     /// path batch lookups (`POST /api/v1/files`). Mirrors an Elasticsearch
@@ -99,6 +102,7 @@ pub fn build_schema() -> (Schema, IndexFields) {
         summary: builder.add_text_field("summary", text_indexed.clone().set_stored()),
         tags_text: builder.add_text_field("tags_text", text_indexed.clone()),
         symbols: builder.add_text_field("symbols", text_indexed.clone()),
+        identifier_exact: builder.add_text_field("identifier_exact", STRING),
         path_text: builder.add_text_field("path_text", text_indexed.clone()),
         path_exact: builder.add_text_field("path_exact", STRING | STORED),
         body: builder.add_text_field("body", text_indexed.set_stored()),
@@ -107,6 +111,11 @@ pub fn build_schema() -> (Schema, IndexFields) {
     };
 
     (builder.build(), fields)
+}
+
+/// Matches the character set used for code identifiers by impact clients.
+pub(crate) fn is_identifier_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || matches!(ch, '_' | '$')
 }
 
 /// Registers the schema's versioned text and n-gram tokenizers.
@@ -193,6 +202,18 @@ pub(crate) fn to_tantivy_document(
         .join(" ");
     if !tags_combined.trim().is_empty() {
         tv.add_text(fields.tags_text, &tags_combined);
+    }
+
+    let mut identifiers = HashSet::new();
+    for identifier in doc
+        .body
+        .split(|ch| !is_identifier_char(ch))
+        .filter(|term| !term.is_empty() && term.len() <= 128)
+    {
+        let term = identifier.to_ascii_lowercase();
+        if identifiers.insert(term.clone()) {
+            tv.add_text(fields.identifier_exact, &term);
+        }
     }
 
     let symbols_combined = doc

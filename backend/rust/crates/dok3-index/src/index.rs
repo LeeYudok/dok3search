@@ -26,8 +26,8 @@ use tantivy::schema::{IndexRecordOption, Schema};
 use tantivy::{Index, IndexReader, IndexWriter, ReloadPolicy, Searcher, TantivyDocument, Term};
 
 use crate::schema::{
-    IndexFields, SCHEMA_VERSION, StoredHitMeta, build_schema, read_stored_str, register_tokenizers,
-    to_tantivy_document,
+    IndexFields, SCHEMA_VERSION, StoredHitMeta, build_schema, is_identifier_char, read_stored_str,
+    register_tokenizers, to_tantivy_document,
 };
 
 const WRITER_HEAP_BYTES: usize = 15_000_000;
@@ -297,34 +297,22 @@ impl TantivyIndex {
             }
         }
 
-        // Whole-identifier exact match (code impact analysis). The trimmed query is
-        // indexed as a single exact symbol term; because the `symbols` field stores
-        // each identifier as its own token (`verifyUser` -> `verifyuser`, `verify`,
-        // `user`), prefix/suffix variants do not collide. Fuzzy fallback and the
-        // general free-text clause are skipped for this mode.
         if req.search_mode == SearchMode::Ident {
             let whole = req.query.trim();
-            if !whole.is_empty() {
-                let analyzed = analyze_text(
-                    whole,
-                    AnalyzeOptions {
-                        split_identifiers: false,
-                        char_ngrams: false,
-                    },
-                );
-                for t in analyzed.terms {
-                    clauses.push((
-                        Occur::Must,
-                        Box::new(TermQuery::new(
-                            Term::from_field_text(self.fields.symbols, &t),
-                            IndexRecordOption::WithFreqs,
-                        )),
-                    ));
-                }
-            }
-            if clauses.is_empty() {
-                clauses.push((Occur::Must, Box::new(AllQuery)));
-            }
+            let query: Box<dyn Query> =
+                if !whole.is_empty() && whole.len() <= 128 && whole.chars().all(is_identifier_char)
+                {
+                    Box::new(TermQuery::new(
+                        Term::from_field_text(
+                            self.fields.identifier_exact,
+                            &whole.to_ascii_lowercase(),
+                        ),
+                        IndexRecordOption::Basic,
+                    ))
+                } else {
+                    Box::new(EmptyQuery)
+                };
+            clauses.push((Occur::Must, query));
             return (clauses, None);
         }
 
@@ -1134,6 +1122,7 @@ fn reconcile_fields(schema: &Schema, fallback: IndexFields) -> Result<IndexField
         summary: field("summary")?,
         tags_text: field("tags_text")?,
         symbols: field("symbols")?,
+        identifier_exact: field("identifier_exact")?,
         path_text: field("path_text")?,
         path_exact: field("path_exact")?,
         body: field("body")?,
