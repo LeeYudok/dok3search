@@ -455,10 +455,15 @@ export function SearchPage() {
         <h1 className="visually-hidden">문서 검색</h1>
         <div className="shell library">
           {query && (
-            <nav className="category-filters" aria-label="검색 방식">
-              <a href={searchUrl(query, category, 1, topic)} aria-current={!exact ? 'page' : undefined}>일반 검색</a>
-              <a href={searchUrl(query, category, 1, topic, true)} aria-current={exact ? 'page' : undefined}>정확 식별자</a>
-            </nav>
+            <label className="exact-search-toggle">
+              <input
+                type="checkbox"
+                role="switch"
+                checked={exact}
+                onChange={(event) => window.location.assign(searchUrl(query, category, 1, topic, event.currentTarget.checked))}
+              />
+              정확 식별자
+            </label>
           )}
           <div className="category-filters" role="group" aria-label="문서 카테고리">
               <a href={searchUrl(query, '', 1, '', exact)} aria-current={!category ? 'page' : undefined}>

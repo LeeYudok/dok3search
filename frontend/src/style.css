@@ -39,6 +39,46 @@ input { border: 0; background: transparent; color: inherit; width: 100%; min-wid
 form button { display: flex; align-items: center; gap: 9px; border: 0; border-radius: var(--radius); min-height: 40px; padding: 8px 19px; white-space: nowrap; background: var(--primary); color: var(--primary-foreground); font-weight: 730; }
 form button:hover { filter: brightness(.92); }
 .library { padding-block: 13px 24px; }
+.exact-search-toggle {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  gap: 8px;
+  padding-inline: 10px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.exact-search-toggle input {
+  appearance: none;
+  display: grid;
+  align-items: center;
+  width: 34px;
+  height: 20px;
+  margin: 0;
+  padding: 2px;
+  border: 1px solid var(--muted-foreground);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+.exact-search-toggle input::after {
+  content: "";
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.exact-search-toggle input:checked {
+  justify-items: end;
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+.exact-search-toggle input:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 3px;
+}
 .category-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .category-filters a { min-height: 38px; display: inline-flex; align-items: center; gap: 5px; padding: 5px 10px; border: 1px solid transparent; border-radius: var(--radius); background: transparent; color: var(--muted-foreground); font-size: 13px; }
 .category-filters a:hover { background: var(--muted); color: var(--foreground); }
