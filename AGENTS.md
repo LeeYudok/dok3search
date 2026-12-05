@@ -8,7 +8,7 @@
 
 아키텍처·데이터 계약·운영 프로토콜의 원본 설계 SSOT는 별도 저장소 `dok3search-design`과 한 세트로 관리한다.
 
-- 로컬 경로: `../dok3search-design`
+- 로컬 경로: 이 저장소와 같은 상위 폴더의 `../dok3search-design`
 - 원격 저장소: `https://github.com/LeeYudok/dok3search-design`
 - 진입점: `index.md`, `index.yaml`, `map.md`, `map.yaml`, `RUST_WORKSPACE_AND_CONTRACTS.md`, `dok3search-implementation-roadmap.md`
 

@@ -933,7 +933,7 @@ pub struct FileBatchResult {
 }
 
 /// Derives a screen/service ID from a file name using the same rule as the legacy
-/// code-search engine (`svcid_of`): drop a known extension, a
+/// dedicated code-search engine (`svcid_of`): drop a known extension, a
 /// `WSVC.`/`IMO.`/`SVC.`/`MSG.` prefix and one `_meta`/`_view`/`_task`/`_act`/
 /// `_biz`/`_ctl`/`_mock` suffix, then keep it only if it looks like an upper-case ID.
 #[must_use]
