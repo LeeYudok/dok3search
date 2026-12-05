@@ -15,11 +15,12 @@ export type ReferenceTopic = typeof topics[number]['id']
 
 export const categoryLabels = new Map(categories.map(({ id, label }) => [id, label]))
 
-export function searchUrl(query: string, category = '', page = 1, topic = '') {
+export function searchUrl(query: string, category = '', page = 1, topic = '', exact = false) {
   const params = new URLSearchParams()
   if (query.trim()) params.set('q', query.trim())
   if (category) params.set('category', category)
   if (category === 'guide' && topics.some((item) => item.id === topic)) params.set('topic', topic)
+  if (exact && query.trim()) params.set('mode', 'ident')
   if (page > 1) params.set('page', String(page))
   return params.size ? '/search?' + params : '/search'
 }

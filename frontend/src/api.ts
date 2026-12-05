@@ -387,7 +387,7 @@ export async function fetchRecommendations(
 }
 
 export async function fetchSearch(
-  params: { query: string; category: string; topic?: string; page: number; limit: number },
+  params: { query: string; category: string; topic?: string; page: number; limit: number; searchMode?: 'ident' },
   signal: AbortSignal,
 ): Promise<{ result: SearchViewResult; mode: DataSourceMode }> {
   try {
@@ -399,6 +399,7 @@ export async function fetchSearch(
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         query: params.query,
+        search_mode: params.searchMode,
         filters,
         page: params.page,
         limit: params.limit,
@@ -408,6 +409,7 @@ export async function fetchSearch(
     })
 
     if (isProxyOrNetworkUnavailableStatus(response.status)) {
+      if (params.searchMode === 'ident') throw new Error('정확 식별자 검색 서버에 연결할 수 없습니다.')
       const { searchLocalDocuments } = await loadLocalSamples()
       return {
         result: searchLocalDocuments(params.query, params.category, params.page, params.limit),
@@ -417,6 +419,7 @@ export async function fetchSearch(
 
     const contentType = response.headers.get('content-type') ?? ''
     if (!contentType.includes('application/json')) {
+      if (params.searchMode === 'ident') throw new Error('정확 식별자 검색 응답을 받을 수 없습니다.')
       const { searchLocalDocuments } = await loadLocalSamples()
       return {
         result: searchLocalDocuments(params.query, params.category, params.page, params.limit),
@@ -437,7 +440,7 @@ export async function fetchSearch(
     if (err instanceof DOMException && err.name === 'AbortError') {
       throw err
     }
-    if (err instanceof TypeError) {
+    if (err instanceof TypeError && params.searchMode !== 'ident') {
       const { searchLocalDocuments } = await loadLocalSamples()
       return {
         result: searchLocalDocuments(params.query, params.category, params.page, params.limit),

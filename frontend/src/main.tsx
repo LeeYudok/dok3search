@@ -57,8 +57,11 @@ function mergeSearchHits(...groups: ReadonlyArray<SearchViewResult['hits']>): Se
 }
 
 export async function fetchSearchPage(
-  query: string, category: string, topic: string, page: number, signal: AbortSignal,
+  query: string, category: string, topic: string, page: number, signal: AbortSignal, exact = false,
 ): Promise<{ result: SearchViewResult; mode: DataSourceMode }> {
+  if (exact) {
+    return fetchSearch({ query, category, topic, page, limit: pageSize, searchMode: 'ident' }, signal)
+  }
   let refPromise: Promise<ReferenceCorpus[]> | undefined
   const getReferences = () => (refPromise ??= loadReferenceCorpora())
   async function searchAllLocal(): Promise<{ result: SearchViewResult; mode: DataSourceMode }> {
@@ -198,7 +201,7 @@ export async function fetchSearchPage(
   }
 }
 
-export function SearchForm({ query = '', category = '', topic = '' }: { query?: string; category?: string; topic?: string }) {
+export function SearchForm({ query = '', category = '', topic = '', exact = false }: { query?: string; category?: string; topic?: string; exact?: boolean }) {
   const [inputValue, setInputValue] = useState(query)
   const [focused, setFocused] = useState(false)
   const [activeIndex, setActiveIndex] = useState(-1)
@@ -265,7 +268,7 @@ export function SearchForm({ query = '', category = '', topic = '' }: { query?: 
               setActiveIndex((prev) => (prev <= 0 ? suggestions.length - 1 : prev - 1))
             } else if (event.key === 'Enter' && activeIndex >= 0 && suggestions[activeIndex]) {
               event.preventDefault()
-              window.location.assign(searchUrl(suggestions[activeIndex].term, category, 1, topic))
+              window.location.assign(searchUrl(suggestions[activeIndex].term, category, 1, topic, exact))
             } else if (event.key === 'Escape') {
               setFocused(false)
               setActiveIndex(-1)
@@ -287,6 +290,7 @@ export function SearchForm({ query = '', category = '', topic = '' }: { query?: 
             <X size={15} aria-hidden="true" />
           </button>
         )}
+        {exact && <input type="hidden" name="mode" value="ident" />}
         {category && <input type="hidden" name="category" value={category} />}
         {category === 'guide' && topic && <input type="hidden" name="topic" value={topic} />}
         <button type="submit">검색</button>
@@ -296,7 +300,7 @@ export function SearchForm({ query = '', category = '', topic = '' }: { query?: 
           {suggestions.map((item, index) => (
             <li key={item.term} role="option" aria-selected={index === activeIndex}>
               <a
-                href={searchUrl(item.term, category, 1, topic)}
+                href={searchUrl(item.term, category, 1, topic, exact)}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => setFocused(false)}
               >
@@ -373,6 +377,7 @@ export function HomePage() {
 export function SearchPage() {
   const params = new URLSearchParams(window.location.search)
   const query = params.get('q')?.trim() ?? ''
+  const exact = Boolean(query) && params.get('mode') === 'ident'
   const rawCategory = params.get('category') ?? ''
   const legacyTopic = isReferenceTopic(rawCategory) ? rawCategory : ''
   const activeCategory = categories.find((item) => item.id === rawCategory) ??
@@ -390,7 +395,7 @@ export function SearchPage() {
     const controller = new AbortController()
     setSearchState({ status: 'loading' })
 
-    void fetchSearchPage(query, category, topic, requestedPage, controller.signal).then(
+    void fetchSearchPage(query, category, topic, requestedPage, controller.signal, exact).then(
       ({ result, mode }) => {
         if (!controller.signal.aborted) {
           setSearchState({ status: 'ready', data: result, mode })
@@ -405,7 +410,7 @@ export function SearchPage() {
     )
 
     return () => controller.abort()
-  }, [query, category, topic, requestedPage])
+  }, [query, category, topic, requestedPage, exact])
 
   const browseDesign = category === 'design' && !query
 
@@ -413,7 +418,7 @@ export function SearchPage() {
     // Search hits carry ids like `local-markdown:samples/.../rust-version.md`;
     // the raw `:` and `/` must be escaped or the URL gains extra path segments
     // and the single-segment /docs/:id route never matches.
-    const base = searchUrl(query, category, page, topic).replace('/search', '/docs/' + encodeURIComponent(hit.documentId))
+    const base = searchUrl(query, category, page, topic, exact).replace('/search', '/docs/' + encodeURIComponent(hit.documentId))
     return hit.matchedSectionId ? base + '#' + encodeURIComponent(hit.matchedSectionId) : base
   }
 
@@ -443,27 +448,33 @@ export function SearchPage() {
       <header className="top">
         <div className="shell top-inner">
           <a className="brand" href="/" aria-label="dok3search 홈"><img className="logo" src="/favicon.svg" alt="" />dok3search</a>
-          <SearchForm query={query} category={category} topic={topic} />
+          <SearchForm query={query} category={category} topic={topic} exact={exact} />
         </div>
       </header>
       <main id="content" className="has-query">
         <h1 className="visually-hidden">문서 검색</h1>
         <div className="shell library">
+          {query && (
+            <nav className="category-filters" aria-label="검색 방식">
+              <a href={searchUrl(query, category, 1, topic)} aria-current={!exact ? 'page' : undefined}>일반 검색</a>
+              <a href={searchUrl(query, category, 1, topic, true)} aria-current={exact ? 'page' : undefined}>정확 식별자</a>
+            </nav>
+          )}
           <div className="category-filters" role="group" aria-label="문서 카테고리">
-              <a href={searchUrl(query)} aria-current={!category ? 'page' : undefined}>
+              <a href={searchUrl(query, '', 1, '', exact)} aria-current={!category ? 'page' : undefined}>
                 전체 {!topic && readyData && <span className="category-count">{readyData.totalUnfilteredHits}</span>}
             </a>
             {categories.map((item) => (
-              <a key={item.id} href={searchUrl(query, item.id)} aria-current={category === item.id ? 'page' : undefined}>
+              <a key={item.id} href={searchUrl(query, item.id, 1, '', exact)} aria-current={category === item.id ? 'page' : undefined}>
                 {item.label} {!topic && readyData && <span className="category-count">{countByCategory.get(item.id) ?? 0}</span>}
               </a>
             ))}
           </div>
           {category === 'guide' && (
             <nav className="topic-filters" aria-label="개발 가이드 세부 분류">
-              <a href={searchUrl(query, 'guide')} aria-current={!topic ? 'page' : undefined}>전체 가이드</a>
+              <a href={searchUrl(query, 'guide', 1, '', exact)} aria-current={!topic ? 'page' : undefined}>전체 가이드</a>
               {topics.map((item) => (
-                <a key={item.id} href={searchUrl(query, 'guide', 1, item.id)} aria-current={topic === item.id ? 'page' : undefined}>
+                <a key={item.id} href={searchUrl(query, 'guide', 1, item.id, exact)} aria-current={topic === item.id ? 'page' : undefined}>
                   {item.label} {readyData && <span className="category-count">{readyData.topicCounts.find(({ id }) => id === item.id)?.count ?? 0}</span>}
                 </a>
               ))}
@@ -553,7 +564,7 @@ export function SearchPage() {
                     <ul>
                       {readyData.relatedSearches.map((term) => (
                         <li key={term}>
-                          <a href={searchUrl(term, category, 1, topic)}>
+                          <a href={searchUrl(term, category, 1, topic, exact)}>
                             <Search size={16} aria-hidden="true" />{term}
                           </a>
                         </li>
@@ -563,13 +574,13 @@ export function SearchPage() {
                 )}
                 {pageCount > 1 && (
                   <nav className="pagination" aria-label="문서 페이지">
-                    {page > 1 && <a href={searchUrl(query, category, page - 1, topic)}>이전</a>}
+                    {page > 1 && <a href={searchUrl(query, category, page - 1, topic, exact)}>이전</a>}
                     {firstPage > 1 && <span aria-hidden="true">…</span>}
                     {Array.from({ length: lastPage - firstPage + 1 }, (_, index) => firstPage + index).map((number) => (
-                      <a key={number} href={searchUrl(query, category, number, topic)} aria-label={number + ' 페이지'} aria-current={number === page ? 'page' : undefined}>{number}</a>
+                      <a key={number} href={searchUrl(query, category, number, topic, exact)} aria-label={number + ' 페이지'} aria-current={number === page ? 'page' : undefined}>{number}</a>
                     ))}
                     {lastPage < pageCount && <span aria-hidden="true">…</span>}
-                    {page < pageCount && <a href={searchUrl(query, category, page + 1, topic)}>다음</a>}
+                    {page < pageCount && <a href={searchUrl(query, category, page + 1, topic, exact)}>다음</a>}
                   </nav>
                 )}
               </>

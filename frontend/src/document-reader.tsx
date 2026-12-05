@@ -462,7 +462,7 @@ export function DocumentPage({ id, corpora }: { id: string; corpora?: readonly R
   const requestedTopic = params.get('topic')?.trim() || legacyTopic
   const topic = topics.find((item) => item.id === requestedTopic)?.id ?? ''
   const page = Number(params.get('page'))
-  const backToResults = searchUrl(params.get('q') ?? '', category, Number.isSafeInteger(page) ? page : 1, topic)
+  const backToResults = searchUrl(params.get('q') ?? '', category, Number.isSafeInteger(page) ? page : 1, topic, params.get('mode') === 'ident')
 
   return (
     <>
