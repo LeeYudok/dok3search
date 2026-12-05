@@ -31,8 +31,9 @@ pub use ports::{
 };
 pub use search::{
     CategoryCount, CorpusCatalogEntry, CorpusCatalogResponse, CorpusPackageVersion, FacetCount,
-    HealthReadyResponse, ParsedQueryOperators, ReaderState, RecommendedTerm, SearchFilters,
-    SearchHit, SearchMode, SearchRecommendationsResponse, SearchRequest, SearchResponse,
-    SearchSnapshotMeta, SearchSort, TopicCount, build_corpus_catalog, build_recommended_terms,
-    parse_query_operators,
+    FileBatchRequest, FileBatchResult, FileLookupEntry, HealthReadyResponse, ParsedQueryOperators,
+    ReaderState, RecommendedTerm, SearchFilters, SearchHit, SearchMode,
+    SearchRecommendationsResponse, SearchRequest, SearchResponse, SearchSnapshotMeta, SearchSort,
+    TopicCount, build_corpus_catalog, build_recommended_terms, document_path_of,
+    parse_query_operators, svcid_of,
 };

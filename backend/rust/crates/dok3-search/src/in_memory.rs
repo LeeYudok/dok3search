@@ -202,6 +202,23 @@ impl SearchPort for InMemorySearchRepository {
                 continue;
             }
 
+            if req.search_mode == SearchMode::Ident && !query_trimmed.is_empty() {
+                // Whole-identifier exact match against indexed symbol headings.
+                let whole = query_lower.trim();
+                let matched_symbol = doc.sections.iter().any(|s| {
+                    let heading = s.heading.trim().to_lowercase();
+                    heading == whole || heading.ends_with(&format!(" {whole}"))
+                });
+                if matched_symbol {
+                    matched.push(ScoredDoc {
+                        idx,
+                        doc,
+                        score: 1.0,
+                    });
+                }
+                continue;
+            }
+
             if terms.is_empty() || req.search_mode == SearchMode::Semantic {
                 let score = if req.search_mode == SearchMode::Semantic && !query_lower.is_empty() {
                     let q_vec = embed_text(&query_trimmed);

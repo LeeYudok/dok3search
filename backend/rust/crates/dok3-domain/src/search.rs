@@ -63,6 +63,11 @@ pub enum SearchMode {
     Keyword,
     Hybrid,
     Semantic,
+    /// Whole-identifier exact match used by code impact analysis (`mode=ident`).
+    /// The query term must match a single indexed symbol/identifier token exactly;
+    /// prefix/suffix variants (`verifyUser` vs `preVerifyUser`/`verifyUserBackup`)
+    /// are excluded. General keyword/hybrid/semantic behavior is unchanged.
+    Ident,
 }
 
 /// Structured query filters applied alongside ACL scope enforcement.
@@ -844,6 +849,139 @@ fn classify_corpus(doc: &Document) -> CorpusSpec {
             license: None,
         },
     }
+}
+
+/// One matched file returned by a batch source-file lookup.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileLookupEntry {
+    pub source: String,
+    pub source_id: SourceId,
+    pub path: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub svcid: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub body: String,
+}
+
+/// Batch lookup of source files by exact relative path / service id / name.
+///
+/// Mirrors the code-search engine's `POST /api/files` contract used by impact
+/// analysis: given a source and a set of paths (optionally svcids/names), return
+/// the matching documents' original bodies so callers can re-check reference
+/// candidates. Lookups are exact-match, ACL-scoped, and unordered with respect
+/// to `limit` (all matches up to a hard cap are returned).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileBatchRequest {
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub source_id: Option<SourceId>,
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub svcids: Vec<String>,
+    #[serde(default)]
+    pub names: Vec<String>,
+    #[serde(default)]
+    pub include_body: bool,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+impl FileBatchRequest {
+    /// Normalizes the lookup bounds (default 10_000 cap).
+    #[must_use]
+    pub fn normalized(mut self) -> Self {
+        self.paths = self
+            .paths
+            .into_iter()
+            .map(|p| p.trim().to_string())
+            .collect();
+        self.svcids = self
+            .svcids
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .collect();
+        self.names = self
+            .names
+            .into_iter()
+            .map(|n| n.trim().to_string())
+            .collect();
+        self.paths.retain(|p| !p.is_empty());
+        self.svcids.retain(|s| !s.is_empty());
+        self.names.retain(|n| !n.is_empty());
+        self.limit = self.limit.map(|l| l.min(10_000));
+        self
+    }
+
+    /// True when no source-file selector keys were supplied.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.paths.is_empty() && self.svcids.is_empty() && self.names.is_empty()
+    }
+}
+
+/// Result of a batch source-file lookup.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct FileBatchResult {
+    #[serde(default)]
+    pub files: Vec<FileLookupEntry>,
+    #[serde(default)]
+    pub unmatched: Vec<String>,
+}
+
+/// Derives a screen/service ID from a file name using the same rule as the legacy
+/// code-search engine (`svcid_of`): drop a known extension, a
+/// `WSVC.`/`IMO.`/`SVC.`/`MSG.` prefix and one `_meta`/`_view`/`_task`/`_act`/
+/// `_biz`/`_ctl`/`_mock` suffix, then keep it only if it looks like an upper-case ID.
+#[must_use]
+pub fn svcid_of(name: &str) -> Option<String> {
+    let mut stem = name;
+    for ext in [".js", ".jsp", ".xml", ".md", ".html", ".json"] {
+        if let Some(s) = stem.strip_suffix(ext) {
+            stem = s;
+            break;
+        }
+    }
+    for prefix in ["WSVC.", "IMO.", "SVC.", "MSG."] {
+        if let Some(s) = stem.strip_prefix(prefix) {
+            stem = s;
+        }
+    }
+    for suffix in ["_meta", "_view", "_task", "_act", "_biz", "_ctl", "_mock"] {
+        if let Some(s) = stem.strip_suffix(suffix) {
+            stem = s;
+            break;
+        }
+    }
+    let looks_like_id = stem.split('_').count() >= 2
+        && stem.starts_with(|c: char| c.is_ascii_uppercase() || c.is_ascii_digit())
+        && stem
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+    looks_like_id.then(|| stem.to_owned())
+}
+
+/// Computes the relative path key for a document: its `sample_path`, or a fallback
+/// derived from `source_uri`. Used for exact-path batch lookups.
+#[must_use]
+pub fn document_path_of(doc: &Document) -> String {
+    if let Some(p) = doc
+        .sample_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
+        return p.to_string();
+    }
+    doc.source_uri
+        .trim()
+        .trim_start_matches("file:///")
+        .trim_start_matches("file://")
+        .trim_start_matches('/')
+        .to_string()
 }
 
 fn extract_package_version(doc: &Document, corpus_id: &str) -> Option<(String, String)> {

@@ -12,9 +12,10 @@ use dok3_analyzer::{
 };
 use dok3_core::Dok3Error;
 use dok3_domain::{
-    AclScope, CategoryCount, Document, DocumentId, FacetCount, GenerationId, Principal,
-    ReaderState, SearchHit, SearchMode, SearchPort, SearchRequest, SearchResponse,
-    SearchSnapshotMeta, SearchSort, SectionId, Sequence, TopicCount,
+    AclScope, CategoryCount, Document, DocumentId, FacetCount, FileBatchRequest, FileBatchResult,
+    FileLookupEntry, GenerationId, Principal, ReaderState, SearchHit, SearchMode, SearchPort,
+    SearchRequest, SearchResponse, SearchSnapshotMeta, SearchSort, SectionId, Sequence, SourceId,
+    TopicCount, svcid_of,
 };
 use tantivy::collector::{Count, TopDocs};
 use tantivy::directory::MmapDirectory;
@@ -294,6 +295,37 @@ impl TantivyIndex {
                     )),
                 ));
             }
+        }
+
+        // Whole-identifier exact match (code impact analysis). The trimmed query is
+        // indexed as a single exact symbol term; because the `symbols` field stores
+        // each identifier as its own token (`verifyUser` -> `verifyuser`, `verify`,
+        // `user`), prefix/suffix variants do not collide. Fuzzy fallback and the
+        // general free-text clause are skipped for this mode.
+        if req.search_mode == SearchMode::Ident {
+            let whole = req.query.trim();
+            if !whole.is_empty() {
+                let analyzed = analyze_text(
+                    whole,
+                    AnalyzeOptions {
+                        split_identifiers: false,
+                        char_ngrams: false,
+                    },
+                );
+                for t in analyzed.terms {
+                    clauses.push((
+                        Occur::Must,
+                        Box::new(TermQuery::new(
+                            Term::from_field_text(self.fields.symbols, &t),
+                            IndexRecordOption::WithFreqs,
+                        )),
+                    ));
+                }
+            }
+            if clauses.is_empty() {
+                clauses.push((Occur::Must, Box::new(AllQuery)));
+            }
+            return (clauses, None);
         }
 
         let ops = dok3_domain::parse_query_operators(req.query.trim());
@@ -838,6 +870,7 @@ impl SearchPort for TantivyIndex {
                 )
             } else {
                 let candidate_docs = if req.search_mode == SearchMode::Keyword
+                    || req.search_mode == SearchMode::Ident
                     || query_trimmed.is_empty()
                 {
                     searcher
@@ -924,6 +957,160 @@ impl SearchPort for TantivyIndex {
                 reader_state: ReaderState::Degraded,
             })
     }
+
+    /// Batch exact-path lookup (`POST /api/v1/files`), the counterpart of the
+    /// legacy code-search engine's `/api/files` and Elasticsearch `_mget`.
+    ///
+    /// Paths are matched against the unanalyzed `path_exact` field, so the
+    /// caller's relative path must equal the indexed `sample_path` exactly. The
+    /// lookup is ACL-scoped and unordered: every match up to the cap is returned,
+    /// and unmatched keys are reported in `unmatched`.
+    fn lookup_files(
+        &self,
+        principal: &Principal,
+        req: &FileBatchRequest,
+    ) -> Result<FileBatchResult, Dok3Error> {
+        let req = req.clone().normalized();
+        let mut result = FileBatchResult::default();
+        if req.is_empty() {
+            return Ok(result);
+        }
+
+        let effective_scopes = principal.effective_scopes(None);
+        if effective_scopes.is_empty() {
+            result.unmatched = req
+                .paths
+                .iter()
+                .chain(req.svcids.iter())
+                .chain(req.names.iter())
+                .cloned()
+                .collect();
+            return Ok(result);
+        }
+
+        let cap = req.limit.unwrap_or(10_000);
+        let (searcher, _) = {
+            let snap_guard = self
+                .snapshot
+                .read()
+                .map_err(|_| Dok3Error::Internal("snapshot lock poisoned".to_string()))?;
+            (self.reader.searcher(), snap_guard.clone())
+        };
+
+        // ACL scope restriction: only docs visible to the caller.
+        let scope_queries: Vec<Box<dyn Query>> = effective_scopes
+            .iter()
+            .map(|scope| {
+                Box::new(TermQuery::new(
+                    Term::from_field_text(self.fields.acl_scope, &scope.to_string()),
+                    IndexRecordOption::Basic,
+                )) as Box<dyn Query>
+            })
+            .collect();
+
+        // Optional source filter (`source` / `source_id`).
+        let source_key = req
+            .source_id
+            .as_ref()
+            .map(|s| s.as_str().to_string())
+            .or_else(|| req.source.clone());
+
+        let mut lookup_clauses: Vec<(Occur, Box<dyn Query>)> =
+            vec![(Occur::Must, Box::new(BooleanQuery::union(scope_queries)))];
+        if let Some(src) = source_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            lookup_clauses.push((
+                Occur::Must,
+                Box::new(TermQuery::new(
+                    Term::from_field_text(self.fields.source_id, src),
+                    IndexRecordOption::Basic,
+                )),
+            ));
+        }
+        let query_terms = BooleanQuery::new(lookup_clauses);
+
+        // Collect all visible docs (bounded) and match keys exactly.
+        let all = searcher
+            .search(
+                &query_terms,
+                &TopDocs::with_limit(cap.saturating_mul(4).clamp(1, 50_000)).order_by_score(),
+            )
+            .map_err(|e| Dok3Error::Index(format!("file lookup search failed: {e}")))?;
+
+        use std::collections::HashSet;
+        let want_paths: HashSet<&str> = req.paths.iter().map(String::as_str).collect();
+        let want_svcids: HashSet<&str> = req.svcids.iter().map(String::as_str).collect();
+        let want_names: HashSet<&str> = req.names.iter().map(String::as_str).collect();
+        let mut matched_paths: HashSet<String> = HashSet::new();
+        let mut matched_svcids: HashSet<String> = HashSet::new();
+        let mut matched_names: HashSet<String> = HashSet::new();
+
+        for (_score, addr) in all {
+            if result.files.len() >= cap {
+                break;
+            }
+            let doc: TantivyDocument = searcher
+                .doc(addr)
+                .map_err(|e| Dok3Error::Index(format!("failed to load stored doc: {e}")))?;
+            let path = read_stored_str(&doc, self.fields.path_exact).to_string();
+            let name = path.rsplit('/').next().unwrap_or(path.as_str()).to_string();
+            let svcid = svcid_of(&name);
+
+            let path_hit = !path.is_empty() && want_paths.contains(path.as_str());
+            let svcid_hit = svcid.as_deref().is_some_and(|s| want_svcids.contains(s));
+            let name_hit = want_names.contains(name.as_str());
+            if !(path_hit || svcid_hit || name_hit) {
+                continue;
+            }
+
+            if path_hit {
+                matched_paths.insert(path.clone());
+            }
+            if let Some(s) = svcid.clone()
+                && want_svcids.contains(s.as_str())
+            {
+                matched_svcids.insert(s);
+            }
+            if name_hit {
+                matched_names.insert(name.clone());
+            }
+
+            let body = if req.include_body {
+                read_stored_str(&doc, self.fields.body).to_string()
+            } else {
+                String::new()
+            };
+            result.files.push(FileLookupEntry {
+                source: read_stored_str(&doc, self.fields.source_id).to_string(),
+                source_id: SourceId::new(read_stored_str(&doc, self.fields.source_id)),
+                path: path.clone(),
+                name,
+                svcid,
+                body,
+            });
+        }
+
+        for p in &req.paths {
+            if !matched_paths.contains(p) {
+                result.unmatched.push(p.clone());
+            }
+        }
+        for s in &req.svcids {
+            if !matched_svcids.contains(s) {
+                result.unmatched.push(s.clone());
+            }
+        }
+        for n in &req.names {
+            if !matched_names.contains(n) {
+                result.unmatched.push(n.clone());
+            }
+        }
+
+        Ok(result)
+    }
 }
 
 fn reconcile_fields(schema: &Schema, fallback: IndexFields) -> Result<IndexFields, Dok3Error> {
@@ -948,6 +1135,7 @@ fn reconcile_fields(schema: &Schema, fallback: IndexFields) -> Result<IndexField
         tags_text: field("tags_text")?,
         symbols: field("symbols")?,
         path_text: field("path_text")?,
+        path_exact: field("path_exact")?,
         body: field("body")?,
         body_ngram: field("body_ngram")?,
         hit_payload: field("hit_payload")?,

@@ -93,6 +93,7 @@ dok3search를 단일 노드 doksam Kubernetes에 재현 가능하게 배포하�
 - `GET /api/v1/auth/me`: 현재 요청의 인증 주체(`subject`, `allowed_scopes`, `is_admin`) 조회.
 - `GET /api/v1/documents/{id}/original`: ACL 및 SHA-256 무결성 검증 후 `application/octet-stream` 첨부 내려받기.
 - `POST /api/v1/search/analyze`: 활성 분석기 프로파일 토큰·n-gram·정규화 질의어 반환(`/admin/analyzers`).
+- `POST /api/v1/files`: 출처와 정확 상대경로(선택: `svcids`·`names`)로 원문을 한 번에 조회한다(`source`/`source_id` + `paths`/`svcids`/`names` + `body`). 코드 영향도 분석용이며, 경로·서비스 ID·파일명은 인덱스의 비분석 `path_exact` 필드와 정확 일치로 매칭하고 ACL 적용 후 `files`/`unmatched`로 나눠 반환한다(경로는 10,000건 상한).
 - `GET/POST /api/v1/sources`, `DELETE /api/v1/sources/{id}`: 로컬 디렉터리(`local_dir`)·SQLite(`sqlite`)·PostgreSQL(`postgres`)·MySQL/MariaDB(`mysql`, `dsn_env` 환경변수 이름만 저장, `source_cursors.json` 증분 커서·tombstone) Source 등록·목록 조회·삭제 (`local-markdown` 삭제 금지, Source 삭제 시 디스크 원본·DB 파일 불변, 관리자 가드 적용).
 - `GET /api/v1/corpora`: 현재 접근 권한(ACL)으로 열람 가능한 코퍼스별 문서 수·툴체인·패키지 버전·라이선스·출처 카탈로그 공개 조회(관리자 권한 불필요).
 - `GET /api/v1/search/recommendations`: 현재 접근 권한(ACL)으로 열람 가능한 코퍼스·카테고리·접두어 기반 추천 검색어 목록 공개 조회(`q`, `category`, `limit`).

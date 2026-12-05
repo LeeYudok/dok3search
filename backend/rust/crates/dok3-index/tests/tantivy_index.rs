@@ -934,3 +934,161 @@ fn supports_chosung_synonym_fuzzy_hybrid_topic_date_and_sort() {
     assert_eq!(date_res.total_hits, 1);
     assert_eq!(date_res.hits[0].document_id.as_str(), "guide-go-1");
 }
+
+/// Builds a code document whose section heading carries `symbol`, at `path`.
+fn code_doc(id: &str, symbol: &str, path: &str, source_id: &str) -> Document {
+    Document {
+        id: DocumentId::new(id),
+        revision_id: RevisionId::new(format!("sha256:{id}")),
+        source_id: SourceId::new(source_id),
+        source: source_id.to_string(),
+        title: path.rsplit('/').next().unwrap_or(path).to_string(),
+        summary: String::new(),
+        category: "code".to_string(),
+        topic: None,
+        tag: "java".to_string(),
+        tags: vec!["java".to_string()],
+        keywords: vec![],
+        language: "en".to_string(),
+        version: "v1".to_string(),
+        date: None,
+        source_uri: format!("file:///{path}"),
+        sample_path: Some(path.to_string()),
+        acl_scope: AclScope::Public,
+        content_hash: format!("hash-{id}"),
+        body: format!("class {symbol} {{ /* body of {symbol} */ }}"),
+        markdown: None,
+        sections: vec![DocumentSection {
+            section_id: SectionId::new("body"),
+            heading: symbol.to_string(),
+            anchor: "body".to_string(),
+            order: 1,
+            line_start: 1,
+            line_end: 3,
+            body: format!("class {symbol} {{}}"),
+        }],
+    }
+}
+
+#[test]
+fn ident_mode_matches_whole_identifier_only() {
+    let index = TantivyIndex::create_in_ram(GenerationId::new("gen-ident")).unwrap();
+    let public = Principal::anonymous_public();
+    index
+        .upsert_document(&code_doc("exact", "verifyUser", "pt/A.java", "pt"))
+        .unwrap();
+    index
+        .upsert_document(&code_doc("prefix", "preVerifyUser", "pt/B.java", "pt"))
+        .unwrap();
+    index
+        .upsert_document(&code_doc("suffix", "verifyUserBackup", "pt/C.java", "pt"))
+        .unwrap();
+    index.commit_and_reload(None).unwrap();
+
+    let resp = index
+        .search(
+            &public,
+            &SearchRequest {
+                query: "verifyUser".to_string(),
+                search_mode: dok3_domain::SearchMode::Ident,
+                ..SearchRequest::default()
+            },
+        )
+        .unwrap();
+
+    let ids: Vec<&str> = resp.hits.iter().map(|h| h.document_id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec!["exact"],
+        "ident mode must exclude prefix/suffix variants"
+    );
+
+    // General keyword search is unchanged and may return more matches.
+    let kw = index
+        .search(
+            &public,
+            &SearchRequest {
+                query: "verifyUser".to_string(),
+                ..SearchRequest::default()
+            },
+        )
+        .unwrap();
+    assert!(
+        kw.total_hits >= 1,
+        "keyword mode should still return matches"
+    );
+}
+
+#[test]
+fn lookup_files_returns_bodies_by_exact_path_and_reports_unmatched() {
+    let index = TantivyIndex::create_in_ram(GenerationId::new("gen-files")).unwrap();
+    let public = Principal::anonymous_public();
+    index
+        .upsert_document(&code_doc("a", "Alpha", "pt/web/js/A.js", "pt"))
+        .unwrap();
+    index
+        .upsert_document(&code_doc("b", "Beta", "pt/web/js/B.js", "pt"))
+        .unwrap();
+    index
+        .upsert_document(&code_doc("c", "Gamma", "bt/web/js/A.js", "bt"))
+        .unwrap();
+    index.commit_and_reload(None).unwrap();
+
+    // Same file name in two sources: source filter must pick only the requested one.
+    let result = index
+        .lookup_files(
+            &public,
+            &dok3_domain::FileBatchRequest {
+                source_id: Some(SourceId::new("pt")),
+                paths: vec![
+                    "pt/web/js/A.js".to_string(),
+                    "pt/web/js/missing.js".to_string(),
+                ],
+                include_body: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    assert_eq!(result.files.len(), 1);
+    let hit = &result.files[0];
+    assert_eq!(hit.path, "pt/web/js/A.js");
+    assert_eq!(hit.source_id.as_str(), "pt");
+    assert_eq!(hit.name, "A.js");
+    assert!(hit.body.contains("Alpha"), "body must be returned");
+    assert_eq!(
+        result.unmatched,
+        vec!["pt/web/js/missing.js".to_string()],
+        "missing path must be reported separately"
+    );
+}
+
+#[test]
+fn lookup_files_respects_acl_and_empty_request() {
+    let index = TantivyIndex::create_in_ram(GenerationId::new("gen-files-acl")).unwrap();
+    let public = Principal::anonymous_public();
+    let mut restricted = code_doc("secret", "Secret", "pt/S.java", "pt");
+    restricted.acl_scope = AclScope::internal("staff");
+    index.upsert_document(&restricted).unwrap();
+    index.commit_and_reload(None).unwrap();
+
+    // Public principal cannot see Internal-scoped docs.
+    let result = index
+        .lookup_files(
+            &public,
+            &dok3_domain::FileBatchRequest {
+                paths: vec!["pt/S.java".to_string()],
+                include_body: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(result.files.is_empty(), "ACL-hidden docs must not leak");
+    assert_eq!(result.unmatched, vec!["pt/S.java".to_string()]);
+
+    // Empty selector set short-circuits to an empty result.
+    let empty = index
+        .lookup_files(&public, &dok3_domain::FileBatchRequest::default())
+        .unwrap();
+    assert!(empty.files.is_empty() && empty.unmatched.is_empty());
+}
