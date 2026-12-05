@@ -11,7 +11,7 @@ const pageSize = 15
 
 type SearchState =
   | { status: 'loading' }
-  | { status: 'ready'; data: SearchViewResult; mode: DataSourceMode }
+  | { status: 'ready'; data: SearchViewResult; mode: DataSourceMode; elapsedMs: number }
   | { status: 'error'; message: string }
 
 const referenceSources = [
@@ -394,11 +394,12 @@ export function SearchPage() {
   useEffect(() => {
     const controller = new AbortController()
     setSearchState({ status: 'loading' })
+    const searchStartedAt = performance.now()
 
     void fetchSearchPage(query, category, topic, requestedPage, controller.signal, exact).then(
       ({ result, mode }) => {
         if (!controller.signal.aborted) {
-          setSearchState({ status: 'ready', data: result, mode })
+          setSearchState({ status: 'ready', data: result, mode, elapsedMs: performance.now() - searchStartedAt })
         }
       },
       (error: unknown) => {
@@ -488,7 +489,12 @@ export function SearchPage() {
           <section id="documents" className="documents" aria-labelledby="documents-heading">
             {query || (activeCategory && !browseDesign) ? (
               <div className="section-heading">
-                <h2 id="documents-heading">{query ? '검색 결과' : activeCategory?.label}{topic ? ' · ' + topics.find((item) => item.id === topic)?.label : ''}</h2>
+                <div className="search-result-heading">
+                  <h2 id="documents-heading">{query ? '검색 결과' : activeCategory?.label}{topic ? ' · ' + topics.find((item) => item.id === topic)?.label : ''}</h2>
+                  {query && searchState.status === 'ready' && (
+                    <span className="search-elapsed">{searchState.mode === 'api' ? '응답' : '로컬 검색'} {searchState.elapsedMs.toFixed(1)} ms</span>
+                  )}
+                </div>
                 {query && <a className="text-button" href={searchUrl('', category, 1, topic)}>초기화 <X size={14} /></a>}
               </div>
             ) : <h2 id="documents-heading" className="visually-hidden">검색 결과</h2>}
