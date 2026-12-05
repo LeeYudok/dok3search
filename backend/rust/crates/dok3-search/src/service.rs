@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use dok3_core::Dok3Error;
 use dok3_domain::{
-    CorpusCatalogResponse, DocumentDetail, DocumentId, DocumentStorePort, HealthReadyResponse,
-    Principal, SearchPort, SearchRecommendationsResponse, SearchRequest, SearchResponse,
-    SectionReadRequest, SectionReadResponse,
+    CorpusCatalogResponse, DocumentDetail, DocumentId, DocumentStorePort, FileBatchRequest,
+    FileBatchResult, HealthReadyResponse, Principal, SearchPort, SearchRecommendationsResponse,
+    SearchRequest, SearchResponse, SectionReadRequest, SectionReadResponse,
 };
 
 const MAX_QUERY_CHARS: usize = 512;
@@ -41,6 +41,21 @@ impl SearchService {
         }
         let normalized = req.clone().normalized();
         self.search_port.search(principal, &normalized)
+    }
+
+    /// Batch lookup of source files by exact path/service id/name
+    /// (`POST /api/v1/files`). Returns an empty result when no selector keys are
+    /// supplied. Delegates ACL scoping to the search port implementation.
+    pub fn lookup_files(
+        &self,
+        principal: &Principal,
+        req: &FileBatchRequest,
+    ) -> Result<FileBatchResult, Dok3Error> {
+        let normalized = req.clone().normalized();
+        if normalized.is_empty() {
+            return Ok(FileBatchResult::default());
+        }
+        self.search_port.lookup_files(principal, &normalized)
     }
 
     /// Retrieves document metadata, body, section TOC, and paired format links if authorized.

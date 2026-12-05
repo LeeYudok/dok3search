@@ -14,7 +14,8 @@ use crate::document::{
 };
 use crate::ids::{DocumentId, Sequence};
 use crate::search::{
-    CorpusCatalogEntry, RecommendedTerm, SearchRequest, SearchResponse, SearchSnapshotMeta,
+    CorpusCatalogEntry, FileBatchRequest, FileBatchResult, RecommendedTerm, SearchRequest,
+    SearchResponse, SearchSnapshotMeta,
 };
 
 /// Port for executing ACL-scoped document search queries.
@@ -25,6 +26,17 @@ pub trait SearchPort: Send + Sync {
         req: &SearchRequest,
     ) -> Result<SearchResponse, Dok3Error>;
     fn snapshot(&self) -> SearchSnapshotMeta;
+    /// Batch lookup of source files by exact path/service id/name (code impact
+    /// analysis contract). Returns an empty result when no selector keys are
+    /// present. Implementations filter by the caller's effective ACL scope.
+    fn lookup_files(
+        &self,
+        principal: &Principal,
+        req: &FileBatchRequest,
+    ) -> Result<FileBatchResult, Dok3Error> {
+        let _ = (principal, req);
+        Ok(FileBatchResult::default())
+    }
 }
 
 /// Original document bytes and safe download filename returned by [`DocumentStorePort::get_original`].

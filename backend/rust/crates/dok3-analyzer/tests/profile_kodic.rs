@@ -192,7 +192,10 @@ fn requires_dict_path_for_kodic_profiles() {
 
 #[test]
 fn local_real_kodic_segments_unregistered_compounds_and_code() {
-    let real_bin = Path::new("/path/to/ko-dic.bin");
+    // Opt-in: point DOK3_TEST_KODIC_BIN at a compiled ko-dic.bin to run this test.
+    let Some(real_bin) = std::env::var_os("DOK3_TEST_KODIC_BIN").map(PathBuf::from) else {
+        return;
+    };
     if !real_bin.is_file() {
         return;
     }

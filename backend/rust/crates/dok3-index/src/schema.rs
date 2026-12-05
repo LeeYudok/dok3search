@@ -13,7 +13,7 @@ use tantivy::{Index, TantivyDocument};
 use crate::tokenizer::{GramTokenizer, TextTokenizer};
 
 /// Increment when index field definitions or tokenizers change incompatibly.
-pub const SCHEMA_VERSION: u32 = 4;
+pub const SCHEMA_VERSION: u32 = 5;
 /// Tokenizer name for general words and code identifier segments.
 pub const TOKENIZER_TEXT: &str = "dok3_text_v2";
 /// Tokenizer name for 2-3 character n-gram partial matching.
@@ -36,6 +36,10 @@ pub struct IndexFields {
     pub tags_text: Field,
     pub symbols: Field,
     pub path_text: Field,
+    /// Unanalyzed (STRING) copy of the document's relative path, used for exact
+    /// path batch lookups (`POST /api/v1/files`). Mirrors an Elasticsearch
+    /// `keyword` sub-field next to the analyzed `path_text`.
+    pub path_exact: Field,
     pub body: Field,
     pub body_ngram: Field,
     pub hit_payload: Field,
@@ -96,6 +100,7 @@ pub fn build_schema() -> (Schema, IndexFields) {
         tags_text: builder.add_text_field("tags_text", text_indexed.clone()),
         symbols: builder.add_text_field("symbols", text_indexed.clone()),
         path_text: builder.add_text_field("path_text", text_indexed.clone()),
+        path_exact: builder.add_text_field("path_exact", STRING | STORED),
         body: builder.add_text_field("body", text_indexed.set_stored()),
         body_ngram: builder.add_text_field("body_ngram", ngram_indexed),
         hit_payload: builder.add_text_field("hit_payload", STORED),
@@ -204,6 +209,10 @@ pub(crate) fn to_tantivy_document(
         .sample_path
         .as_deref()
         .unwrap_or(doc.source_uri.as_str());
+    if !raw_path.trim().is_empty() {
+        // Exact (unanalyzed) path key for batch lookups.
+        tv.add_text(fields.path_exact, raw_path);
+    }
     let spaced_path = raw_path.replace(['/', '.', '-', '_'], " ");
     let path_combined = format!("{raw_path} {spaced_path}");
     if !path_combined.trim().is_empty() {

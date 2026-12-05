@@ -21,6 +21,8 @@ SSH_OPTS=(
 )
 
 PUBLIC_HOST="${PUBLIC_HOST:-www.doksam.com}"
+# Optional: node IP to pin PUBLIC_HOST to in verify.sh (curl --resolve).
+# Empty means resolve PUBLIC_HOST through normal DNS.
 NODE_IP="${NODE_IP:-}"
 HTTPS_PORT="${HTTPS_PORT:-443}"
 # Container engine used by build-image.sh (podman or docker).

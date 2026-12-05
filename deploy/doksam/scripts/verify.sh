@@ -15,7 +15,10 @@ set -euo pipefail
 
 URL="https://$PUBLIC_HOST"
 MCP_EXPECTED_STATUS="${MCP_EXPECTED_STATUS:-401}"
-RESOLVE=("--resolve" "$PUBLIC_HOST:$HTTPS_PORT:$NODE_IP")
+RESOLVE=()
+if [ -n "$NODE_IP" ]; then
+  RESOLVE=("--resolve" "$PUBLIC_HOST:$HTTPS_PORT:$NODE_IP")
+fi
 
 TLS_ARGS=()
 if [ "${TLS_INSECURE:-0}" = 1 ]; then
@@ -27,7 +30,7 @@ status() {
   curl -sS "${TLS_ARGS[@]}" -o /dev/null -m 15 -w '%{http_code}\n' "$@"
 }
 
-echo "== verify via $URL (resolved to $NODE_IP:$HTTPS_PORT) =="
+echo "== verify via $URL (resolved to ${NODE_IP:-DNS}:$HTTPS_PORT) =="
 
 s_ready="$(status "${RESOLVE[@]}" "$URL/health/ready")"
 echo "GET  /health/ready         -> $s_ready (expect 200)"

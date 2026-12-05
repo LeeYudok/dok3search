@@ -18,9 +18,10 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{any, delete, get, post};
 use dok3_core::Dok3Error;
 use dok3_domain::{
-    ClassificationPort, CreateSourceRequest, DocumentId, DocumentMutationPort, IndexJobPort,
-    Principal, SearchRequest, SearchResponse, SectionId, SectionReadRequest, SourceRegistryPort,
-    TriggerIndexJobRequest, UpdateClassificationRequest, UpsertDocumentRequest,
+    ClassificationPort, CreateSourceRequest, DocumentId, DocumentMutationPort, FileBatchRequest,
+    FileBatchResult, IndexJobPort, Principal, SearchRequest, SearchResponse, SectionId,
+    SectionReadRequest, SourceRegistryPort, TriggerIndexJobRequest, UpdateClassificationRequest,
+    UpsertDocumentRequest,
 };
 use dok3_search::SearchService;
 use serde::{Deserialize, Serialize};
@@ -251,6 +252,7 @@ pub fn build_router_with_extra(
         .route("/api/v1/auth/me", get(auth_me))
         .route("/api/v1/corpora", get(list_corpora))
         .route("/api/v1/search", post(search))
+        .route("/api/v1/files", post(lookup_files))
         .route("/api/v1/search/analyze", post(analyze_search_text))
         .route(
             "/api/v1/search/recommendations",
@@ -571,6 +573,23 @@ struct SearchApiPayload {
     #[serde(flatten)]
     search: SearchRequest,
     cursor: Option<String>,
+}
+
+/// `POST /api/v1/files` — batch original-source lookup for code impact analysis.
+///
+/// Mirrors the legacy code-search engine's `/api/files` (and Elasticsearch `_mget`):
+/// given a source and a set of exact paths (optionally svcids/names), return the
+/// matching documents' bodies so callers can re-check reference candidates.
+async fn lookup_files(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    payload: Result<Json<FileBatchRequest>, JsonRejection>,
+) -> Result<Json<FileBatchResult>, ApiFailure> {
+    let principal = resolve_principal(&state, &headers)?;
+    let Json(request) =
+        payload.map_err(|err| ApiError(Dok3Error::InvalidInput(err.body_text())))?;
+    let result = state.search.lookup_files(&principal, &request)?;
+    Ok(Json(result))
 }
 
 #[derive(Debug, Serialize)]
